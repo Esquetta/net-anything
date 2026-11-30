@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -11,9 +12,9 @@ namespace NetAnything;
 /// one at a time, and reports which ones the recorded requests notice. It only informs; it never changes
 /// the result of a gate, and it never touches the working tree.
 /// </summary>
-public static class Probe
+public static partial class Probe
 {
-    private sealed record Change(string Path, int Line, string Description, string NewText);
+    private sealed record Change(string Path, int Line, string Description, Func<string> NewText);
 
     private static readonly Dictionary<SyntaxKind, SyntaxKind> SwappedOperators = new()
     {
@@ -31,7 +32,8 @@ public static class Probe
 
     public static async Task<int> RunAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment, int max, string? folder)
     {
-        var recording = workspace.Recording;
+        RequireRelativeStart(workspace);
+        Git.Run(workspace.RepoDirectory, "worktree", "prune");
         var copy = Path.Combine(Path.GetTempPath(), "net-anything-probe-" + Guid.NewGuid().ToString("N")[..8]);
         if (Git.Run(workspace.RepoDirectory, "worktree", "add", "--detach", "--quiet", copy, "HEAD").ExitCode != 0)
         {
@@ -45,7 +47,9 @@ public static class Probe
                 output.WriteLine("note: probe works on the last commit; uncommitted changes are not part of it.");
             }
 
+            // Everything, the recording included, comes from the commit that was copied.
             var copied = new Workspace(copy);
+            var recording = copied.Recording;
             // Build servers started from the copy would keep its files open after the run.
             var environment = new Dictionary<string, string>(appEnvironment ?? new Dictionary<string, string>())
             {
@@ -81,7 +85,7 @@ public static class Probe
             {
                 var file = Path.Combine(copy, change.Path);
                 var original = await File.ReadAllBytesAsync(file);
-                await File.WriteAllTextAsync(file, change.NewText);
+                await File.WriteAllTextAsync(file, change.NewText());
                 string verdict;
                 try
                 {
@@ -90,11 +94,17 @@ public static class Probe
                     caught += differences.Count > 0 ? 1 : 0;
                     missed += differences.Count > 0 ? 0 : 1;
                 }
-                catch (ToolException)
+                catch (AppStartException)
                 {
                     // Does not compile or does not start: this change says nothing about the recording.
                     verdict = "invalid";
                     invalid++;
+                }
+                catch (ToolException)
+                {
+                    // The app started and then broke (it exited, or its database is gone): the change was noticed.
+                    verdict = "caught ";
+                    caught++;
                 }
                 finally
                 {
@@ -104,10 +114,18 @@ public static class Probe
                 output.WriteLine($"{verdict}  {change.Path}:{change.Line}  {change.Description}");
             }
 
+            // A database or port that went away half-way would look like "caught" or "invalid" from then on.
+            if ((await DifferencesAsync()).Count > 0)
+            {
+                output.WriteLine("FAIL: the unchanged copy no longer passes the gate. Something outside the code changed during the probe; the lines above are not reliable.");
+                return 1;
+            }
+
             output.WriteLine($"Caught {caught} of {caught + missed} planted changes" + (invalid > 0 ? $" ({invalid} more did not build or start and are not counted)." : "."));
             if (missed > 0)
             {
-                output.WriteLine("Each MISSED line is code whose behaviour no recorded request checks. Add a request that reaches it, then record again.");
+                output.WriteLine("A MISSED line is code whose behaviour no recorded request checks: add a request that reaches it, then record again.");
+                output.WriteLine("probe cannot tell whether a file belongs to the app that was started; use --in <folder> to leave other projects out.");
             }
 
             return 0;
@@ -130,24 +148,38 @@ public static class Probe
         }
     }
 
+    // An absolute path into the working tree would make the copy start the unchanged code and write build output there.
+    private static void RequireRelativeStart(Workspace workspace)
+    {
+        var start = workspace.Config.Start;
+        var root = Path.GetFullPath(workspace.RepoDirectory).Replace('\\', '/').TrimEnd('/');
+        string[] parts = [start.Command, start.WorkingDirectory ?? "", .. start.Args ?? []];
+        if (parts.Any(value => value.Replace('\\', '/').Contains(root, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ToolException("The start command uses an absolute path into this folder, so a copy would still run the code here. Use paths relative to the repository root.");
+        }
+    }
+
     private static IEnumerable<Change> Candidates(string copy, string? folder)
     {
         var prefix = folder?.Replace('\\', '/').Trim('/') + "/";
         var (exitCode, listing) = Git.Run(copy, "ls-files", "-z", "--", ":(icase)*.cs");
+        var testProjects = new Dictionary<string, bool>();
         foreach (var path in exitCode == 0 ? listing.Split('\0', StringSplitOptions.RemoveEmptyEntries) : [])
         {
             var skipped = (folder is not null && !path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 || path.StartsWith(Workspace.FolderName + "/", StringComparison.Ordinal)
-                || path.Split('/').Contains("Migrations")
-                || path.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase)
-                || path.EndsWith(".Designer.cs", StringComparison.OrdinalIgnoreCase);
+                || path.Split('/').Contains("Migrations", StringComparer.OrdinalIgnoreCase)
+                || GeneratedFileName().IsMatch(path)
+                || InTestProject(copy, path, testProjects);
             if (skipped)
             {
                 continue;
             }
 
-            var root = CSharpSyntaxTree.ParseText(File.ReadAllText(Path.Combine(copy, path))).GetRoot();
-            if (SourceChecks.HasTests(root))
+            var text = File.ReadAllText(Path.Combine(copy, path));
+            var root = CSharpSyntaxTree.ParseText(text).GetRoot();
+            if (SourceChecks.HasTests(root) || text.Contains("<auto-generated", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -155,9 +187,31 @@ public static class Probe
             foreach (var (node, replacement, description) in Replacements(root))
             {
                 yield return new Change(path, node.GetLocation().GetLineSpan().StartLinePosition.Line + 1, description,
-                    root.ReplaceNode(node, replacement.WithTriviaFrom(node)).ToFullString());
+                    () => root.ReplaceNode(node, replacement.WithTriviaFrom(node)).ToFullString());
             }
         }
+    }
+
+    // Helpers in a test project are never part of the app, even when the file itself holds no test.
+    private static bool InTestProject(string copy, string path, Dictionary<string, bool> known)
+    {
+        for (var folder = Path.GetDirectoryName(path); folder is not null; folder = Path.GetDirectoryName(folder))
+        {
+            if (!known.TryGetValue(folder, out var isTestProject))
+            {
+                var projects = Directory.EnumerateFiles(Path.Combine(copy, folder), "*.*proj").ToList();
+                if (projects.Count == 0)
+                {
+                    continue;
+                }
+
+                known[folder] = isTestProject = projects.Any(project => TestFramework().IsMatch(File.ReadAllText(project)));
+            }
+
+            return isTestProject;
+        }
+
+        return false;
     }
 
     private static IEnumerable<(SyntaxNode Node, SyntaxNode Replacement, string Description)> Replacements(SyntaxNode root)
@@ -174,21 +228,46 @@ public static class Probe
                 case BinaryExpressionSyntax binary when SwappedOperators.TryGetValue(binary.Kind(), out var swapped)
                     && !binary.DescendantNodesAndSelf().Any(part => part.Kind() is SyntaxKind.StringLiteralExpression or SyntaxKind.InterpolatedStringExpression or SyntaxKind.NullLiteralExpression):
                     var replacement = SyntaxFactory.BinaryExpression(swapped, binary.Left, binary.Right);
+                    // Keep the spacing around the operator: "a+ -b" must not become "a--b".
+                    replacement = replacement.WithOperatorToken(replacement.OperatorToken.WithTriviaFrom(binary.OperatorToken));
                     yield return (binary, replacement, $"{binary.OperatorToken.Text} → {replacement.OperatorToken.Text}");
                     break;
                 case LiteralExpressionSyntax literal when literal.Kind() is SyntaxKind.TrueLiteralExpression or SyntaxKind.FalseLiteralExpression:
                     var flipped = literal.IsKind(SyntaxKind.TrueLiteralExpression) ? SyntaxKind.FalseLiteralExpression : SyntaxKind.TrueLiteralExpression;
-                    yield return (literal, SyntaxFactory.LiteralExpression(flipped), $"{literal.Token.Text} → {SyntaxFacts.GetText(flipped == SyntaxKind.TrueLiteralExpression ? SyntaxKind.TrueKeyword : SyntaxKind.FalseKeyword)}");
+                    yield return (literal, SyntaxFactory.LiteralExpression(flipped), $"{literal.Token.Text} → {(flipped == SyntaxKind.TrueLiteralExpression ? "true" : "false")}");
                     break;
                 case LiteralExpressionSyntax { Token.Value: int number } literal when literal.IsKind(SyntaxKind.NumericLiteralExpression) && number < int.MaxValue:
                     yield return (literal, SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression, SyntaxFactory.Literal(number + 1)), $"{number} → {number + 1}");
                     break;
                 case ExpressionStatementSyntax { Expression: InvocationExpressionSyntax or AwaitExpressionSyntax { Expression: InvocationExpressionSyntax } } statement
-                    when statement.Parent is BlockSyntax:
-                    var text = statement.ToString();
-                    yield return (statement, SyntaxFactory.EmptyStatement(), $"removed: {(text.Length > 60 ? text[..60] + "..." : text).ReplaceLineEndings(" ")}");
+                    when statement.Parent is BlockSyntax && !OnlyReports(statement):
+                    // Normalised before it is cut, so that the same code gives the same selection whatever its line endings.
+                    var text = Whitespace().Replace(statement.ToString(), " ");
+                    yield return (statement, SyntaxFactory.EmptyStatement(), $"removed: {(text.Length > 60 ? text[..60] + "..." : text)}");
                     break;
             }
         }
     }
+
+    // Removing a log or console line cannot change what a request returns or stores; it would always be "missed".
+    private static bool OnlyReports(ExpressionStatementSyntax statement)
+    {
+        var invocation = statement.Expression as InvocationExpressionSyntax ?? (InvocationExpressionSyntax)((AwaitExpressionSyntax)statement.Expression).Expression;
+        var called = invocation.Expression.ToString();
+        var method = called.Split('.')[^1];
+        return method.StartsWith("Log", StringComparison.Ordinal)
+            || called.Contains("logger", StringComparison.OrdinalIgnoreCase)
+            || called.StartsWith("Console.", StringComparison.Ordinal)
+            || called.StartsWith("Debug.", StringComparison.Ordinal)
+            || called.StartsWith("Trace.", StringComparison.Ordinal);
+    }
+
+    [GeneratedRegex(@"\.(g|g\.i|generated|designer)\.cs$", RegexOptions.IgnoreCase)]
+    private static partial Regex GeneratedFileName();
+
+    [GeneratedRegex(@"Microsoft\.NET\.Test\.Sdk|xunit|nunit|MSTest", RegexOptions.IgnoreCase)]
+    private static partial Regex TestFramework();
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex Whitespace();
 }

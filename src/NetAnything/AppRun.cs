@@ -31,6 +31,7 @@ public static partial class AppRun
         await ResetDatabasesAsync(config, databases, workspace.RepoDirectory, appEnvironment);
         await using var standIns = await StandIns.StartAsync(config, storedAnswers);
         using var process = Start(config.Start, config, workspace.RepoDirectory, appEnvironment, standIns.Expand);
+        _running = process;
         try
         {
             await WaitUntilReadyAsync(process, config);
@@ -50,11 +51,27 @@ public static partial class AppRun
         }
         finally
         {
+            _running = null;
             if (!process.HasExited)
             {
                 process.Kill(entireProcessTree: true);
                 await process.WaitForExitAsync();
             }
+        }
+    }
+
+    private static Process? _running;
+
+    /// <summary>Stops the app the tool started. Called when the tool itself is interrupted, so that the app does not keep its port.</summary>
+    public static void KillRunningApp()
+    {
+        try
+        {
+            _running?.Kill(entireProcessTree: true);
+        }
+        catch (InvalidOperationException)
+        {
+            // It had already exited.
         }
     }
 
@@ -143,7 +160,7 @@ public static partial class AppRun
         {
             if (process.HasExited)
             {
-                throw new ToolException($"The app could not be started: it exited with code {process.ExitCode} before answering.");
+                throw new AppStartException($"The app could not be started: it exited with code {process.ExitCode} before answering.");
             }
 
             try
@@ -157,7 +174,7 @@ public static partial class AppRun
             }
         }
 
-        throw new ToolException($"The app could not be started: no answer from {config.BaseUrl}{config.ReadyPath} within {config.ReadyTimeoutSeconds} seconds.");
+        throw new AppStartException($"The app could not be started: no answer from {config.BaseUrl}{config.ReadyPath} within {config.ReadyTimeoutSeconds} seconds.");
     }
 
     private static async Task<IReadOnlyList<Response>> SendAllAsync(Config config, RequestStep[] requests, Databases databases, StandIns standIns)

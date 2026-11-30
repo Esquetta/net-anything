@@ -164,6 +164,7 @@ public sealed class TargetRepo : IDisposable
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEnd().Trim();
         process.WaitForExit();
+        Assert.True(process.ExitCode == 0, $"git {string.Join(' ', args)} failed");
         return output;
     }
 

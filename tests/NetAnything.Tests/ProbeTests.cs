@@ -23,6 +23,7 @@ public class ProbeTests
                     total = total - 5;
                 }
 
+                Console.WriteLine("priced");
                 return total.ToString();
             }
 
@@ -47,6 +48,8 @@ public class ProbeTests
             """);
         repo.Write("app/Program.cs", Program);
         repo.Write(".gitignore", "bin/\nobj/\n");
+        repo.Write("tests/Helpers/Helpers.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"xunit\" Version=\"2.9.3\" /></ItemGroup></Project>");
+        repo.Write("tests/Helpers/Numbers.cs", "public static class Numbers { public static int Next(int number) { return number + 1; } }");
         repo.Write(".netanything/config.json", $$"""
             {
               "start": { "command": "dotnet", "args": ["run", "--project", "app", "--no-launch-profile", "--", "--urls", "{baseUrl}"] },
@@ -73,7 +76,10 @@ public class ProbeTests
         // The request asks for the price of three: it sees the unit price, not the discount rule or the unused method.
         Assert.Matches(@"caught\s+app/Program\.cs:9\s+8 → 9", output);
         Assert.Matches(@"MISSED\s+app/Program\.cs:10\s+> → >=", output);
-        Assert.Matches(@"MISSED\s+app/Program\.cs:21\s+\+ → -", output);
+        Assert.Matches(@"MISSED\s+app/Program\.cs:22\s+\+ → -", output);
+        // Removing a log line cannot change behaviour, and a test project is not part of the app.
+        Assert.DoesNotContain("Console.WriteLine", output);
+        Assert.DoesNotContain("tests/Helpers", output);
         var summary = Regex.Match(output, @"Caught (\d+) of (\d+) planted changes");
         Assert.True(summary.Success, output);
         Assert.True(int.Parse(summary.Groups[1].Value) < int.Parse(summary.Groups[2].Value), output);
@@ -96,5 +102,19 @@ public class ProbeTests
         Assert.Equal(1, exitCode);
         Assert.Contains("does not pass the gate", output);
         Assert.DoesNotContain("MISSED", output);
+    }
+
+    [Fact]
+    public async Task Probe_refuses_a_start_command_that_points_into_the_working_tree()
+    {
+        using var repo = RepoWithRealApp();
+        repo.Write(".netanything/config.json", repo.Read(".netanything/config.json").Replace("\"--project\", \"app\"", $"\"--project\", \"{repo.Path.Replace("\\", "/")}/app\""));
+        repo.Commit("absolute project path");
+        await repo.RecordAndCommit();
+
+        var (exitCode, output) = await repo.Run("", "probe");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("absolute path", output);
     }
 }
