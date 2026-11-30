@@ -4,7 +4,7 @@ Record how an app behaves, let your coding agent upgrade it, and gate on identic
 
 Upgrade tooling stops at "it builds and the tests pass". `net-anything` records what the running app answered before the upgrade and refuses the upgrade until it answers the same way afterwards. It is a tool your agent drives; it never calls a model itself.
 
-Status: early. It covers the HTTP responses of one ASP.NET Core app. See [docs/STATUS.md](docs/STATUS.md) for what is verified and what is not.
+Status: early. It covers the HTTP responses of one ASP.NET Core app and what each request leaves in its database. See [docs/STATUS.md](docs/STATUS.md) for what is verified and what is not.
 
 ## How it works
 
@@ -35,7 +35,7 @@ FAIL
 
 Server errors are compared by exception type, not by message.
 
-`net-anything selftest` proves this on your machine: it records a built-in fixture app and runs 16 checks. The gate must pass the unchanged app and an app whose error message alone changed, and refuse six planted faults and eight tampering attempts.
+`net-anything selftest` proves this on your machine: it records a built-in fixture app and runs 17 checks. The gate must pass the unchanged app and an app whose error message alone changed, and refuse seven planted faults and eight tampering attempts.
 
 ## Setup
 
@@ -77,6 +77,28 @@ Use a start command that builds the current code, and point the app at a test da
   { "id": "receipt", "method": "GET", "path": "/receipts/{{orderRef}}" }
 ]
 ```
+
+### Databases
+
+Add the app's test databases and `record` also stores, per step, which rows the request added, removed or changed. A request that answers the same but stores something else then fails the gate:
+
+```text
+=== 28-checkout-post
+-database: catalog.Orders + Id=1, ..., ShipToAddress_ZipCode=44240
++database: catalog.Orders + Id=1, ..., ShipToAddress_ZipCode=44241
+```
+
+```json
+"databases": [
+  { "name": "catalog", "provider": "sqlserver", "connectionStringVariable": "ConnectionStrings__CatalogConnection" }
+],
+"resetDatabase": { "command": "sqlcmd", "args": ["-S", "(localdb)\\mssqllocaldb", "-b", "-i", "reset-test-db.sql"] }
+```
+
+- `provider` is `sqlserver` or `sqlite`.
+- The config names the environment variable that holds the connection string; the string itself is not stored. The variable is read from `start.environment` or from the environment you run the tool in.
+- The tool only reads. `resetDatabase` is your command; it runs before every start so that each run begins with the same data, and it is required.
+- Use a database made for this. The reset command you write will delete it.
 
 `gate` checks that the recording was committed on the base branch (`origin/HEAD`, else `main`, else `master`); pass another with `--base <branch>`. Its first output line names the branch and commit it used, so a reviewer can see what the gate was anchored to.
 

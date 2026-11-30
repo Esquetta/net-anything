@@ -21,7 +21,7 @@ public static partial class AppRun
     {
         var config = workspace.Config;
         var requests = workspace.Requests;
-        var databases = new Databases(config, appEnvironment);
+        var databases = new Databases(config, appEnvironment, workspace.RepoDirectory);
         RequireNothingListening(config);
         await ResetDatabasesAsync(config, databases, workspace.RepoDirectory, appEnvironment);
         using var process = Start(config.Start, config, workspace.RepoDirectory, appEnvironment);
@@ -89,6 +89,8 @@ public static partial class AppRun
             WorkingDirectory = Path.GetFullPath(Path.Combine(repoDirectory, command.WorkingDirectory ?? ".")),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            // No terminal: a command that asks for confirmation must fail, not wait for an answer.
+            RedirectStandardInput = true,
             UseShellExecute = false,
             CreateNoWindow = true,
         };
@@ -110,6 +112,7 @@ public static partial class AppRun
             process.ErrorDataReceived += (_, _) => { };
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
+            process.StandardInput.Close();
             return process;
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or DirectoryNotFoundException)
@@ -172,6 +175,12 @@ public static partial class AppRun
             }
 
             responses.Add(response);
+        }
+
+        if (databases.Any)
+        {
+            var numbered = Databases.NumberGuids([.. responses.Select(response => response.Database ?? [])]);
+            return [.. responses.Select((response, index) => response with { Database = numbered[index] })];
         }
 
         return responses;

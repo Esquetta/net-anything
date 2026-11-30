@@ -100,12 +100,83 @@ public static partial class Behaviour
             }
         }
 
+        var clockColumns = ClockColumnRules(first, second).ToList();
+        rules.AddRange(clockColumns);
+        proposed.AddRange(clockColumns);
+
         var unexplained = Diff(Views(first, rules), Views(second, rules)).Select(diff => diff.StepId).ToList();
         return new RuleProposal(proposed, unexplained);
     }
 
     public static IReadOnlyList<StepView> Views(IReadOnlyList<Response> responses, IReadOnlyList<ScrubRule> rules) =>
         [.. responses.Select(response => View(response, rules))];
+
+/// <summary>
+    /// Rules for database columns that hold the clock. Each rule names one table and column, so that other
+    /// dates stored by the same request (a ship date, a birthday) stay compared.
+    /// </summary>
+    private static IEnumerable<ScrubRule> ClockColumnRules(IReadOnlyList<Response> first, IReadOnlyList<Response> second)
+    {
+        var steps = new SortedDictionary<(string Table, string Column), List<string>>();
+        foreach (var (a, b) in first.Zip(second))
+        {
+            var linesA = a.Database ?? [];
+            var linesB = b.Database ?? [];
+            foreach (var (lineA, lineB) in linesA.Count == linesB.Count ? linesA.Zip(linesB) : [])
+            {
+                var cellsB = Cells(lineB).ToDictionary(cell => (cell.Table, cell.Column), cell => cell.Value);
+                foreach (var (table, column, value) in Cells(lineA))
+                {
+                    var other = cellsB.GetValueOrDefault((table, column));
+                    var differsOnlyByClock = other is not null && other != value && StoredDate().Replace(other, "") == StoredDate().Replace(value, "");
+                    var nearNow = StoredDate().Matches(value).Any(match =>
+                        DateTimeOffset.TryParse(match.Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var date)
+                        && (DateTimeOffset.Now - date).Duration() < TimeSpan.FromDays(1));
+                    if (StoredDate().IsMatch(value) && (differsOnlyByClock || nearNow))
+                    {
+                        steps.TryAdd((table, column), []);
+                        steps[(table, column)].Add(a.StepId);
+                    }
+                }
+            }
+        }
+
+        return steps.Select(entry => new ScrubRule(
+            $"Clock value stored in {entry.Key.Table}.{entry.Key.Column}.",
+            ["database"],
+            $@"(?<=^{Regex.Escape(entry.Key.Table)} [+~-] .*\b{Regex.Escape(entry.Key.Column)}(?:=|: (?:\S+ -> )?)){StoredDate()}",
+            "<DATETIME>",
+            [.. entry.Value.Distinct()]));
+    }
+
+    // "table + A=1, B=2", "table - A=1, B=2" or "table ~ key | A: 1 -> 2, B: x -> y".
+    private static IEnumerable<(string Table, string Column, string Value)> Cells(string line)
+    {
+        var parts = DatabaseLine().Match(line);
+        if (!parts.Success)
+        {
+            yield break;
+        }
+
+        var cells = parts.Groups["kind"].Value == "~" ? parts.Groups["rest"].Value.Split(" | ", 2)[^1] : parts.Groups["rest"].Value;
+        foreach (var cell in cells.Split(", "))
+        {
+            var named = DatabaseCell().Match(cell);
+            if (named.Success)
+            {
+                yield return (parts.Groups["table"].Value, named.Groups["column"].Value, named.Groups["value"].Value);
+            }
+        }
+    }
+
+    [GeneratedRegex(@"^(?<table>\S+) (?<kind>[+~-]) (?<rest>.*)$")]
+    private static partial Regex DatabaseLine();
+
+    [GeneratedRegex(@"^(?<column>\w+)(?:=|: )(?<value>.*)$")]
+    private static partial Regex DatabaseCell();
+
+    [GeneratedRegex(@"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?")]
+    private static partial Regex StoredDate();
 
     private static string Scrub(string text, string where, Response response, IReadOnlyList<ScrubRule> rules) => rules
         .Where(rule => !rule.Incomparable && rule.In.Contains(where) && AppliesTo(rule, response))
@@ -185,12 +256,12 @@ public static partial class Behaviour
         new(new ScrubRule("ASP.NET Core Identity security stamp: random per user.", ["body"],
             @"(SecurityStamp"",""value"":"")[A-Z2-7]{32}", "${1}<STAMP>")),
         new(new ScrubRule("ASP.NET Core Identity password hash: salted, so different on every seeding.", ["database"],
-            @"AQAAAA[A-Za-z0-9+/=]{20,}", "<PASSWORD-HASH>")),
+            @"AQAAAA[A-Za-z0-9+/=]{20,}", "<PASSWORD-HASH>"), Matches),
         new(new ScrubRule("ASP.NET Core Identity security stamp stored for a user: random per user.", ["database"],
-            @"(SecurityStamp=)[A-Z2-7]{32}", "${1}<STAMP>")),
-        new(new ScrubRule("GUID generated at run time.", ["body", "cookie", "header", "database"],
+            @"(SecurityStamp=)[A-Z2-7]{32}", "${1}<STAMP>"), Matches),
+        new(new ScrubRule("GUID generated at run time.", ["body", "cookie", "header"],
             @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "<GUID>")),
-        new(new ScrubRule("Date and time rendered from the clock (ISO 8601).", ["body", "database"],
+        new(new ScrubRule("Date and time rendered from the clock (ISO 8601).", ["body"],
             @"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?", "<DATETIME>"), ShowsTheClock),
         new(new ScrubRule("Date and time rendered from the clock (en-US, 12-hour).", ["body"],
             @"\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2} [AP]M", "<DATETIME-12H>"), ShowsTheClock),

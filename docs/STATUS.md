@@ -14,9 +14,14 @@ Last updated: 2026-11-30.
 | 2026-11-30 | `gate` refuses a recording of the changed behaviour committed on the upgrade branch | same |
 | 2026-11-30 | `gate` refuses a change that strips `[Fact]` from five tests and pastes a recorded page line into a page model, and names each test and the file | same |
 
+| 2026-11-30 | With SQL Server (LocalDB, two databases made for the trial): `record` stores 44 row changes over 41 steps. After the .NET 10 upgrade `gate` fails because the app no longer creates its database (EF Core's pending-model-changes warning became an error); the in-memory run above could not show this | same |
+| 2026-11-30 | After fixing that, `gate` finds one stored difference: on .NET 10 a seeded Identity role gets a `ConcurrencyStamp`, on .NET 8 it is `NULL`. Accepted by a reasoned scrub rule added on the base branch and a new recording; then 41/41. The rule as written masks the whole role row, not only that column | same |
+| 2026-11-30 | `gate` fails on a planted change to a stored shipping postcode while all 40 responses still match | same |
+| 2026-11-30 | The packed and installed tool gates that app against SQL Server | same |
+
 ## Tested
 
-60 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
+69 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
 
 - Comparison of status, headers, cookies and body; scrub rules; server errors compared by exception type, or by body when no type is found.
 - Rule proposals for anti-forgery tokens, data-protected cookies, JWTs, GUIDs and clock values, including two runs that fall in the same second. A proposed rule applies only to the steps where the noise was seen, and a clock rule keeps the time zone suffix comparable.
@@ -28,7 +33,8 @@ Last updated: 2026-11-30.
 - `gate` refuses a recorded answer pasted into changed code, including inside an `#if` branch, in a file that gained a dummy test, when the answer was only quoted by an existing test, and when only the stable part of a scrubbed line is pasted. It refuses code that names `.netanything`. It accepts a literal that is a piece of one already in the code.
 - `gate` refuses a C# file git ignores (also under a `bin/` folder that is not a project's build output) and a file marked skip-worktree; it accepts real build output.
 - A value captured from one response and used in a later request; a missing capture fails `record`.
-- `selftest`: 16 checks. Also run by hand from the packed and installed tool.
+- Database (SQLite only in the automated tests): the recording holds the starting data and what each request changed; `gate` fails when a request stores a different value but answers the same; `record` refuses a database without a reset command, a missing connection string variable, and a reset command that does not reset.
+- `selftest`: 17 checks. Also run by hand from the packed and installed tool.
 
 ## Not working or not done
 
@@ -39,7 +45,8 @@ Last updated: 2026-11-30.
   - A test still counts as present when its body was emptied, when its class lost `[TestClass]` or became `internal`, when its file was excluded in the project file (`Compile Remove`), or when it was moved to a folder no project compiles. Tests inherited from a base class are not tracked, nor are tests inside `#if` regions.
   - Source inside a submodule or a nested git repository is not read.
   - Honest changes that get refused: renaming a test; adding a new 12-character literal that also occurs in a recorded page.
-- **No database dump** after a request; state is only seen through later requests.
+- **Database comparison is new.** SQL Server and SQLite only. The SQL Server reader has no automated test; it was run by hand (see Verified). Column types, indexes and constraints are not compared, only table names, column names and values. `__EFMigrationsHistory` is skipped. Every table is read in full after every request, which will be slow on large test data. A write the app makes after it has answered may land in the next step or be missed.
+- **Accepting a known difference** means adding a scrub rule with a reason on the base branch and recording again on the original code. There is no lighter way.
 - **No stand-ins for outgoing HTTP.** Calls to other services go out for real.
 - **Requests are hand-written.** No traffic capture, no route discovery.
 - **.NET Framework apps** (System.Web, WCF, WebForms): not attempted.

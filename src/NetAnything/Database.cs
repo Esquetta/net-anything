@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
 using Microsoft.Data.Sqlite;
 
@@ -13,7 +14,7 @@ public sealed record DatabaseConfig(string Name, string Provider, string Connect
 /// Reads test databases so that what a request leaves behind can be compared. Read-only: the tool never
 /// writes to or deletes from a database; resetting it is the user's command.
 /// </summary>
-public sealed class Databases
+public sealed partial class Databases
 {
     private sealed record Table(string[] Columns, string[] KeyColumns, List<string[]> Rows);
 
@@ -29,31 +30,54 @@ public sealed class Databases
 
     public bool Any => _sources.Count > 0;
 
-    public Databases(Config config, IReadOnlyDictionary<string, string>? appEnvironment)
+    public Databases(Config config, IReadOnlyDictionary<string, string>? appEnvironment, string repoDirectory)
     {
         foreach (var database in config.Databases ?? [])
         {
-            var connectionString = appEnvironment?.GetValueOrDefault(database.ConnectionStringVariable)
-                ?? config.Start.Environment?.GetValueOrDefault(database.ConnectionStringVariable)
-                ?? Environment.GetEnvironmentVariable(database.ConnectionStringVariable);
-            if (string.IsNullOrWhiteSpace(connectionString))
+            var variable = database.ConnectionStringVariable;
+            if (new[] { config.Start.Environment, config.ResetDatabase?.Environment }.Any(environment => environment?.ContainsKey(variable) == true))
             {
-                throw new ToolException($"The environment variable {database.ConnectionStringVariable} is not set; it must hold the connection string of the test database '{database.Name}'.");
+                // config.json is committed, and a connection string usually carries a password.
+                throw new ToolException($"{variable} must not be set in {Workspace.FolderName}/config.json, which is committed. Set it in the environment you run the tool in.");
             }
 
-            switch (database.Provider.ToLowerInvariant())
+            var connectionString = appEnvironment?.GetValueOrDefault(variable) ?? Environment.GetEnvironmentVariable(variable);
+            if (string.IsNullOrWhiteSpace(connectionString))
             {
-                case "sqlite":
-                    // No pooling: a pooled handle would keep the file locked while the reset command replaces it.
-                    var sqlite = new SqliteConnectionStringBuilder(connectionString) { Pooling = false, Mode = SqliteOpenMode.ReadOnly }.ToString();
-                    _sources.Add((database.Name, () => new SqliteConnection(sqlite), true));
-                    break;
-                case "sqlserver":
-                    var sqlServer = new SqlConnectionStringBuilder(connectionString) { Pooling = false, ApplicationIntent = ApplicationIntent.ReadOnly }.ToString();
-                    _sources.Add((database.Name, () => new SqlConnection(sqlServer), false));
-                    break;
-                default:
-                    throw new ToolException($"Database provider '{database.Provider}' is not supported; use \"sqlserver\" or \"sqlite\".");
+                throw new ToolException($"The environment variable {variable} is not set; it must hold the connection string of the test database '{database.Name}'.");
+            }
+
+            try
+            {
+                switch (database.Provider.ToLowerInvariant())
+                {
+                    case "sqlite":
+                        var sqlite = new SqliteConnectionStringBuilder(connectionString);
+                        if (sqlite.Mode == SqliteOpenMode.Memory || sqlite.DataSource.Contains(":memory:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new ToolException($"The database '{database.Name}' is in memory; the tool could only open its own empty copy.");
+                        }
+
+                        // The app resolves a relative path against its own working directory, so the tool must too.
+                        sqlite.DataSource = Path.GetFullPath(Path.Combine(repoDirectory, config.Start.WorkingDirectory ?? ".", sqlite.DataSource));
+                        // No pooling: a pooled handle would keep the file locked while the reset command replaces it.
+                        sqlite.Pooling = false;
+                        sqlite.Mode = SqliteOpenMode.ReadOnly;
+                        var sqliteText = sqlite.ToString();
+                        _sources.Add((database.Name, () => new SqliteConnection(sqliteText), true));
+                        break;
+                    case "sqlserver":
+                        var sqlServer = new SqlConnectionStringBuilder(connectionString) { Pooling = false }.ToString();
+                        _sources.Add((database.Name, () => new SqlConnection(sqlServer), false));
+                        break;
+                    default:
+                        throw new ToolException($"Database provider '{database.Provider}' is not supported; use \"sqlserver\" or \"sqlite\".");
+                }
+            }
+            catch (ArgumentException)
+            {
+                // The message of the original error can quote the connection string; this one does not.
+                throw new ToolException($"The connection string in {variable} is not valid for provider '{database.Provider}'.");
             }
         }
     }
@@ -72,16 +96,19 @@ public sealed class Databases
                     state.Tables[$"{name}.{table}"] = data;
                 }
             }
-            catch (DbException error)
+            catch (Exception error) when (error is DbException or InvalidOperationException or OverflowException or FormatException or InvalidCastException)
             {
-                throw new ToolException($"The database '{name}' could not be read: {error.Message}");
+                throw new ToolException($"The database '{name}' could not be read ({error.GetType().Name}): {error.Message} If the app answers but its database is missing, look at the app's start-up log.");
             }
         }
 
         return state;
     }
 
-    /// <summary>One line per row added (+), removed (-) or changed (~) between two states.</summary>
+    /// <summary>
+    /// One line per row added (+), removed (-) or changed (~) between two states, and one line for a table
+    /// that appeared or whose columns changed. Columns are listed by name, so their order in the table does not matter.
+    /// </summary>
     public static IReadOnlyList<string> Changes(State before, State after)
     {
         var lines = new List<string>();
@@ -89,17 +116,23 @@ public sealed class Databases
         {
             var old = (Table?)before.Tables.GetValueOrDefault(name);
             var now = (Table?)after.Tables.GetValueOrDefault(name);
+            var oldColumns = old is null ? null : string.Join(", ", old.Columns.Order(StringComparer.Ordinal));
+            var newColumns = now is null ? null : string.Join(", ", now.Columns.Order(StringComparer.Ordinal));
+            if (oldColumns != newColumns)
+            {
+                lines.Add(old is null ? $"{name} columns: {newColumns}" : $"{name} columns: {oldColumns} -> {newColumns ?? "(table removed)"}");
+            }
+
             var oldRows = Keyed(old);
             var newRows = Keyed(now);
-            lines.AddRange(newRows.Where(row => !oldRows.ContainsKey(row.Key)).Select(row => $"{name} + {Describe(now!.Columns, row.Value)}"));
-            lines.AddRange(oldRows.Where(row => !newRows.ContainsKey(row.Key)).Select(row => $"{name} - {Describe(old!.Columns, row.Value)}"));
+            lines.AddRange(newRows.Where(row => !oldRows.ContainsKey(row.Key)).Select(row => $"{name} + {Describe(row.Value)}"));
+            lines.AddRange(oldRows.Where(row => !newRows.ContainsKey(row.Key)).Select(row => $"{name} - {Describe(row.Value)}"));
             foreach (var (key, row) in newRows)
             {
                 if (oldRows.TryGetValue(key, out var previous) && !previous.SequenceEqual(row))
                 {
-                    var changed = now!.Columns.Select((column, index) => (column, index))
-                        .Where(cell => Array.IndexOf(old!.Columns, cell.column) is var at && (at < 0 || previous[at] != row[cell.index]))
-                        .Select(cell => $"{cell.column}: {(Array.IndexOf(old!.Columns, cell.column) is var at and >= 0 ? previous[at] : "(no column)")} -> {row[cell.index]}");
+                    var changed = row.Where(cell => previous.GetValueOrDefault(cell.Key) != cell.Value)
+                        .Select(cell => $"{cell.Key}: {previous.GetValueOrDefault(cell.Key, "(no column)")} -> {cell.Value}");
                     lines.Add($"{name} ~ {key} | {string.Join(", ", changed)}");
                 }
             }
@@ -108,14 +141,63 @@ public sealed class Databases
         return lines;
     }
 
-    // Rows are matched by primary key; a table without one is matched by whole rows, numbered when they repeat.
-    private static Dictionary<string, string[]> Keyed(Table? table)
+    /// <summary>
+    /// Replaces every GUID in the database lines of a run by a number given at its first appearance.
+    /// A generated key differs on every run, but which rows share it, and which row a later step touches, stays comparable.
+    /// </summary>
+    public static IReadOnlyList<IReadOnlyList<string>> NumberGuids(IReadOnlyList<IReadOnlyList<string>> steps)
     {
-        var rows = new Dictionary<string, string[]>(StringComparer.Ordinal);
-        foreach (var row in table?.Rows ?? [])
+        // Numbers count per column, so that a value appearing in one column cannot renumber the keys of another.
+        var labels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var perColumn = new Dictionary<string, int>(StringComparer.Ordinal);
+        return
+        [
+            .. steps.Select(lines => (IReadOnlyList<string>)
+            [
+                // Ordered by everything except the keys themselves, so that the numbering does not follow random key order.
+                .. lines.OrderBy(line => Guid().Replace(line, "<GUID>"), StringComparer.Ordinal)
+                    .Select(line => Guid().Replace(line, match =>
+                    {
+                        if (!labels.TryGetValue(match.Value, out var label))
+                        {
+                            var column = $"{line.Split(' ', 2)[0]}.{ColumnName().Matches(line[..match.Index]).LastOrDefault()?.Groups[1].Value}";
+                            perColumn[column] = perColumn.GetValueOrDefault(column) + 1;
+                            labels[match.Value] = label = $"<GUID {column}#{perColumn[column]}>";
+                        }
+
+                        return label;
+                    })),
+            ]),
+        ];
+    }
+
+    /// <summary>One culture-independent text form per value. Values that are different must not look the same.</summary>
+    public static string Render(object value) => value switch
+    {
+        DBNull => "NULL",
+        DateTime date => date.ToString("yyyy-MM-ddTHH:mm:ss.fffffff", CultureInfo.InvariantCulture),
+        DateTimeOffset date => date.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture),
+        byte[] bytes => "0x" + Convert.ToHexString(bytes),
+        string text when text == "NULL" => "\"NULL\"",
+        string text => text.Replace("\\", "\\\\").Replace("\r", "\\r").Replace("\n", "\\n"),
+        IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
+        _ => value.ToString() ?? "",
+    };
+
+    // Rows are matched by primary key; a table without one is matched by whole rows, numbered when they repeat.
+    private static Dictionary<string, SortedDictionary<string, string>> Keyed(Table? table)
+    {
+        var rows = new Dictionary<string, SortedDictionary<string, string>>(StringComparer.Ordinal);
+        foreach (var values in table?.Rows ?? [])
         {
-            var keyColumns = table!.KeyColumns.Length > 0 ? table.KeyColumns : table.Columns;
-            var key = string.Join(", ", keyColumns.Select(column => $"{column}={row[Array.IndexOf(table.Columns, column)]}"));
+            var row = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            for (var index = 0; index < table!.Columns.Length; index++)
+            {
+                row[table.Columns[index]] = values[index];
+            }
+
+            IEnumerable<string> keyColumns = table.KeyColumns.Length > 0 ? table.KeyColumns.Order(StringComparer.Ordinal) : row.Keys;
+            var key = string.Join(", ", keyColumns.Select(column => $"{column}={row[column]}"));
             var unique = key;
             for (var copy = 2; !rows.TryAdd(unique, row); copy++)
             {
@@ -126,7 +208,7 @@ public sealed class Databases
         return rows;
     }
 
-    private static string Describe(string[] columns, string[] row) => string.Join(", ", columns.Zip(row, (column, value) => $"{column}={value}"));
+    private static string Describe(SortedDictionary<string, string> row) => string.Join(", ", row.Select(cell => $"{cell.Key}={cell.Value}"));
 
     private static IEnumerable<(string Table, Table Data)> ReadSqlite(DbConnection connection)
     {
@@ -134,7 +216,7 @@ public sealed class Databases
         {
             var quoted = "\"" + table.Replace("\"", "\"\"") + "\"";
             var info = Query(connection, $"PRAGMA table_info({quoted})");
-            var keys = info.Rows.Where(row => row[5] != "0").OrderBy(row => int.Parse(row[5], CultureInfo.InvariantCulture)).Select(row => row[1]).ToArray();
+            var keys = info.Rows.Where(row => row[5] != "0").Select(row => row[1]).ToArray();
             var data = Query(connection, $"SELECT * FROM {quoted}");
             yield return (table, new Table(data.Columns, keys, data.Rows));
         }
@@ -148,7 +230,6 @@ public sealed class Databases
             FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS c
             JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE k ON k.CONSTRAINT_SCHEMA = c.CONSTRAINT_SCHEMA AND k.CONSTRAINT_NAME = c.CONSTRAINT_NAME
             WHERE c.CONSTRAINT_TYPE = 'PRIMARY KEY'
-            ORDER BY k.ORDINAL_POSITION
             """).Rows;
         foreach (var table in tables)
         {
@@ -174,14 +255,9 @@ public sealed class Databases
         return (columns, rows);
     }
 
-    // One culture-independent text form per value, so that a stored value compares the same on every machine.
-    private static string Render(object value) => value switch
-    {
-        DBNull => "NULL",
-        DateTime date => date.ToString("yyyy-MM-ddTHH:mm:ss.fffffff", CultureInfo.InvariantCulture),
-        DateTimeOffset date => date.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture),
-        byte[] bytes => "0x" + Convert.ToHexString(bytes),
-        IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
-        _ => (value.ToString() ?? "").ReplaceLineEndings("\\n"),
-    };
+    [GeneratedRegex(@"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")]
+    private static partial Regex Guid();
+
+    [GeneratedRegex(@"(\w+)(?:=|: )")]
+    private static partial Regex ColumnName();
 }

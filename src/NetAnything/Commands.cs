@@ -53,6 +53,11 @@ public static class Commands
             output.WriteLine($"  not compared: body of {response.StepId} (the scrub rules leave nothing of it)");
         }
 
+        if (first.Any(response => response.Database is not null) && first.Where(response => response.StepId != Response.StartStep).All(response => response.Database!.Count == 0))
+        {
+            output.WriteLine("  note: no request changed any data. If you expected changes, check that the tool reads the database the app writes to.");
+        }
+
         output.WriteLine($"Commit {Workspace.FolderName}/ by itself, on the base branch, before changing the app.");
         return 0;
     }
