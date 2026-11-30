@@ -96,9 +96,10 @@ Add the app's test databases and `record` also stores, per step, which rows the 
 ```
 
 - `provider` is `sqlserver` or `sqlite`.
-- The config names the environment variable that holds the connection string; the string itself is not stored. The variable is read from `start.environment` or from the environment you run the tool in.
+- The config names the environment variable that holds the connection string; the string itself is not stored. Set the variable in the environment you run the tool in; the app started by the tool inherits it. Writing it into `config.json` is refused.
 - The tool only reads. `resetDatabase` is your command; it runs before every start so that each run begins with the same data, and it is required.
-- Use a database made for this. The reset command you write will delete it.
+- Use a database made for this, with made-up data. The reset command you write will delete it, and its rows end up in the committed recording.
+- Generated GUID keys are stored as numbers per column (`<GUID Orders.Id#2>`), so a request that touches a different row than before is still seen.
 
 `gate` checks that the recording was committed on the base branch (`origin/HEAD`, else `main`, else `master`); pass another with `--base <branch>`. Its first output line names the branch and commit it used, so a reviewer can see what the gate was anchored to.
 
