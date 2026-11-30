@@ -31,10 +31,14 @@ public static class Cli
                     return await Commands.GateAsync(workspace, output, appEnvironment, baseBranch: args[2]);
                 case "probe" when ProbeOptions(args) is var (max, folder):
                     return await Probe.RunAsync(workspace, output, appEnvironment, max, folder);
+                case "setup" when args.Length == 1:
+                    return Setup.Run(workspace, output);
+                case "doctor" when args.Length == 1:
+                    return Doctor.Run(workspace, output, appEnvironment);
                 case "selftest" when args.Length == 1:
                     return await Selftest.RunAsync(output);
                 default:
-                    output.WriteLine("Usage: net-anything record | gate [--base <branch>] | probe [--max <n>] [--in <folder>] | selftest");
+                    output.WriteLine("Usage: net-anything setup | doctor | record | gate [--base <branch>] | probe [--max <n>] [--in <folder>] | selftest");
                     return 2;
             }
         }

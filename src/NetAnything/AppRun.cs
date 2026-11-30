@@ -78,15 +78,29 @@ public static partial class AppRun
     // An app left running on the address would answer instead of the code under test.
     private static void RequireNothingListening(Config config)
     {
-        var address = new Uri(config.BaseUrl);
+        if (!IsAddressFree(config))
+        {
+            throw new ToolException($"Something is already answering on {config.BaseUrl}. Stop it; the tool starts the app itself.");
+        }
+    }
+
+    /// <summary>True when nothing listens on the port the app is going to use.</summary>
+    public static bool IsAddressFree(Config config)
+    {
+        if (!Uri.TryCreate(config.BaseUrl, UriKind.Absolute, out var address))
+        {
+            throw new ToolException($"baseUrl '{config.BaseUrl}' is not an address.");
+        }
+
         try
         {
             using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, address.Port);
             probe.Start();
+            return true;
         }
         catch (System.Net.Sockets.SocketException)
         {
-            throw new ToolException($"Something is already answering on {config.BaseUrl}. Stop it; the tool starts the app itself.");
+            return false;
         }
     }
 

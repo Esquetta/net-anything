@@ -73,7 +73,7 @@ public static class RecordingLock
     }
 
     // Git pathspecs are relative to the current folder: from a subfolder the checks would only see part of the repo.
-    private static void RequireRepoRoot(string repo)
+    public static void RequireRepoRoot(string repo)
     {
         var inside = NetAnything.Git.Run(repo, "rev-parse", "--show-prefix");
         if (inside.ExitCode != 0)
