@@ -17,11 +17,12 @@ Last updated: 2026-11-30.
 | 2026-11-30 | With SQL Server (LocalDB, two databases made for the trial): `record` stores 44 row changes over 41 steps. After the .NET 10 upgrade `gate` fails because the app no longer creates its database (EF Core's pending-model-changes warning became an error); the in-memory run above could not show this | same |
 | 2026-11-30 | After fixing that, `gate` finds one stored difference: on .NET 10 a seeded Identity role gets a `ConcurrencyStamp`, on .NET 8 it is `NULL`. Accepted by a reasoned scrub rule for that one column, added on the base branch, and a new recording; then 41/41 | same |
 | 2026-11-30 | `gate` fails on a planted change to a stored shipping postcode while all 40 responses still match | same |
-| 2026-11-30 | The packed and installed tool gates that app against SQL Server | same |
+| 2026-11-30 | The packed and installed tool gates that app against SQL Server (before stand-ins were added) | same |
+| 2026-11-30 | With a stand-in for the app's `PublicApi` dependency: `record` asked the running `PublicApi` and stored 2 answers; `gate` passed the .NET 10 upgrade with `PublicApi` stopped (41/41); a planted change to the outgoing call's address failed the gate with "no recorded answer" in both health-check steps | same |
 
 ## Tested
 
-75 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
+87 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
 
 - Comparison of status, headers, cookies and body; scrub rules; server errors compared by exception type, or by body when no type is found.
 - Rule proposals for anti-forgery tokens, data-protected cookies, JWTs, GUIDs and clock values, including two runs that fall in the same second. A proposed rule applies only to the steps where the noise was seen, and a clock rule keeps the time zone suffix comparable.
@@ -34,7 +35,9 @@ Last updated: 2026-11-30.
 - `gate` refuses a C# file git ignores (also under a `bin/` folder that is not a project's build output) and a file marked skip-worktree; it accepts real build output.
 - A value captured from one response and used in a later request; a missing capture fails `record`.
 - Database (SQLite only in the automated tests): the recording holds the starting data and what each request changed; `gate` fails when a request stores a different value but answers the same; `record` refuses a database without a reset command, a missing connection string variable, a connection string written into the committed config, and a reset command that does not reset. Generated keys are numbered per column so that a later step touching the wrong row is seen; a clock rule covers one column and leaves other dates in the row compared; a stored password hash is scrubbed even when both runs agree.
-- `selftest`: 17 checks. Also run by hand from the packed and installed tool.
+- Calls to other services: `record` asks the real service once and stores its answers; `gate` passes with the real service stopped; `gate` fails when the app sends a different body, drops a header, makes a call that was not recorded, or (comparison only) makes its calls in a different order; `Authorization`, `Set-Cookie` and header values never reach the committed files; `record` refuses an unreachable service, a call that cannot be answered again, and a misspelt `{standIn:...}`; `gate` refuses edited stored answers.
+- A proposed scrub rule covers one place (body, cookie, header, database or outgoing call) of the steps where the noise was seen.
+- `selftest`: 18 checks. Run by hand from the packed and installed tool when it had 17.
 
 ## Not working or not done
 
@@ -50,7 +53,14 @@ Last updated: 2026-11-30.
 - **Database values that are not told apart:** a GUID keeps its identity but not its value, so a changed constant GUID passes; in SQLite the number `1` and the text `1` look the same; two rows that differ only in generated keys can swap numbers between runs and fail an honest gate.
 - **Not handled:** `rowversion` columns and data-protection keys stored in the database (reported as unexplained), `decimal(38)`, `hierarchyid` and spatial columns (the read fails), temporal tables' hidden columns, tables the login cannot see, a reset command that never returns.
 - **Accepting a known difference** means adding a scrub rule with a reason on the base branch and recording again on the original code. There is no lighter way.
-- **No stand-ins for outgoing HTTP.** Calls to other services go out for real.
+- **Stand-ins are new and HTTP only.** No SMTP, queues or gRPC. Known gaps:
+  - Only calls that go through a stand-in are seen. A new dependency, a hard-coded address, or a link inside a stored answer that points at the real host goes out for real and is not compared.
+  - Header names are compared, header values are not. `user-agent`, tracing headers and `accept-encoding` are ignored.
+  - The address and body of every call are written to `recording.json`, and answers to `outgoing.json`, as they are. An API key in a query string or a secret in a body ends up in git unless a scrub rule replaces it. Answer headers other than `Authorization` and `Set-Cookie` are stored.
+  - A call made in the background lands in whichever step is running; after the last step the tool waits 0.3 seconds and no longer.
+  - Calls made at the same time can arrive in a different order between runs and fail an honest gate. So can a different query parameter order or JSON property order.
+  - An error the real service gave while recording is replayed in every gate; `record` prints a note for 5xx answers.
+  - The stand-in's port changes on every run; an app that prints its dependency's address shows that as noise.
 - **Requests are hand-written.** No traffic capture, no route discovery.
 - **.NET Framework apps** (System.Web, WCF, WebForms): not attempted.
 - **Linux and macOS:** not run.
