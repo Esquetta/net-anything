@@ -34,7 +34,11 @@ public sealed record Recording(StepView[] Steps);
 public sealed record Lock(string BaseCommit, SortedDictionary<string, string> Files);
 
 /// <summary>A problem the user can fix; reported as one line, never as a stack trace.</summary>
-public class ToolException(string message) : Exception(message);
+public class ToolException(string message) : Exception(message)
+{
+    /// <summary>The last lines the app printed before the failure; empty when the app was not running.</summary>
+    public IReadOnlyList<string> AppOutput { get; set; } = [];
+}
 
 /// <summary>The app did not build or never answered. Told apart from other failures because probe expects it from some planted changes.</summary>
 public sealed class AppStartException(string message) : ToolException(message);

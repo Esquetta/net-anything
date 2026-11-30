@@ -48,6 +48,14 @@ public static class Cli
         {
             // Anything that stops a check from running is a failure, never a skip.
             output.WriteLine(error is ToolException ? $"FAIL: {error.Message}" : $"FAIL: {error.GetType().Name}: {error.Message}");
+            if (error is ToolException { AppOutput.Count: > 0 } failure)
+            {
+                output.WriteLine($"Last output of the app ({failure.AppOutput.Count} lines):");
+                foreach (var line in failure.AppOutput)
+                {
+                    output.WriteLine("  | " + line);
+                }
+            }
             return 1;
         }
     }

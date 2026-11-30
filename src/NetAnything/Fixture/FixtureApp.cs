@@ -30,6 +30,7 @@ public static class FixtureApp
         var variant = Environment.GetEnvironmentVariable(VariantVariable) ?? "";
         if (variant == "crash")
         {
+            Console.Error.WriteLine("fixture: the crash variant refuses to start");
             return 1;
         }
 

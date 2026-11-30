@@ -86,6 +86,30 @@ public class RecordAndGateTests
     }
 
     [Fact]
+    public async Task A_failed_run_shows_what_the_app_itself_printed()
+    {
+        using var repo = new TargetRepo();
+        await repo.RecordAndCommit();
+
+        var (_, output) = await repo.Run("crash", "gate");
+
+        Assert.Contains("Last output of the app", output);
+        Assert.Contains("fixture: the crash variant refuses to start", output);
+    }
+
+    [Fact]
+    public async Task A_passing_gate_does_not_show_the_apps_output()
+    {
+        using var repo = new TargetRepo();
+        await repo.RecordAndCommit();
+
+        var (exitCode, output) = await repo.Run("", "gate");
+
+        Assert.True(exitCode == 0, output);
+        Assert.DoesNotContain("Last output of the app", output);
+    }
+
+    [Fact]
     public async Task Record_refuses_a_baseline_that_differs_between_two_runs()
     {
         using var repo = new TargetRepo();

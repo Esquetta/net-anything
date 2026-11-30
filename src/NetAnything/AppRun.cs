@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
@@ -30,7 +31,8 @@ public static partial class AppRun
         RequireNothingListening(config);
         await ResetDatabasesAsync(config, databases, workspace.RepoDirectory, appEnvironment);
         await using var standIns = await StandIns.StartAsync(config, storedAnswers);
-        using var process = Start(config.Start, config, workspace.RepoDirectory, appEnvironment, standIns.Expand);
+        var printed = new ConcurrentQueue<string>();
+        using var process = Start(config.Start, config, workspace.RepoDirectory, appEnvironment, standIns.Expand, printed);
         _running = process;
         try
         {
@@ -48,6 +50,17 @@ public static partial class AppRun
             }
 
             return new RunResult(responses, standIns.Captured);
+        }
+        catch (ToolException failure)
+        {
+            // The reason an app misbehaves is usually in what it printed, not in what the tool can see.
+            if (process.HasExited)
+            {
+                process.WaitForExit();
+            }
+
+            failure.AppOutput = [.. printed];
+            throw;
         }
         finally
         {
@@ -125,8 +138,25 @@ public static partial class AppRun
         }
     }
 
-    private static Process Start(StartConfig command, Config config, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment, Func<string, string> expandStandIns)
+    /// <summary>How many of the app's last printed lines are kept to show when a run fails.</summary>
+    private const int KeptLines = 30;
+
+    private static Process Start(StartConfig command, Config config, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment, Func<string, string> expandStandIns, ConcurrentQueue<string>? printed = null)
     {
+        void Keep(string? line)
+        {
+            if (printed is null || string.IsNullOrWhiteSpace(line))
+            {
+                return;
+            }
+
+            printed.Enqueue(line.Length > 300 ? line[..300] + " ..." : line);
+            while (printed.Count > KeptLines)
+            {
+                printed.TryDequeue(out _);
+            }
+        }
+
         string Expand(string value) => expandStandIns(value.Replace("{baseUrl}", config.BaseUrl));
 
         var start = new ProcessStartInfo(command.Command)
@@ -152,9 +182,10 @@ public static partial class AppRun
         try
         {
             var process = Process.Start(start) ?? throw new ToolException($"'{command.Command}' did not start.");
-            // The output is not part of the recording; drain it so a full pipe cannot block the app.
-            process.OutputDataReceived += (_, _) => { };
-            process.ErrorDataReceived += (_, _) => { };
+            // The output is not part of the recording. It is drained so that a full pipe cannot block the app,
+            // and its last lines are kept in memory in case the run fails.
+            process.OutputDataReceived += (_, line) => Keep(line.Data);
+            process.ErrorDataReceived += (_, line) => Keep(line.Data);
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
             process.StandardInput.Close();
