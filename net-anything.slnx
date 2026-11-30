@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/NetAnything/NetAnything.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NetAnything.Tests/NetAnything.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,25 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>net-anything</AssemblyName>
+    <RootNamespace>NetAnything</RootNamespace>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>net-anything</ToolCommandName>
+    <PackageId>net-anything</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>Furkan Tasci</Authors>
+    <Description>Record how an app behaves, let your coding agent upgrade it, and gate on identical behaviour. For .NET.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/Esquetta/net-anything</RepositoryUrl>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The built-in fixture app used by selftest is a small ASP.NET Core server. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+</Project>
