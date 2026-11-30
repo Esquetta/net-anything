@@ -12,8 +12,8 @@ public class OutgoingTests
         Assert.Equal(1, repo.UpstreamCalls("/rate"));
         Assert.Equal(1, repo.UpstreamCalls("/notify"));
         Assert.Contains("rate 1", repo.Read(".netanything/outgoing.json"));
-        Assert.Contains("outgoing: rates GET /rate?currency=EUR authorization=present", repo.Read(".netanything/recording.json"));
-        Assert.Contains("outgoing: rates POST /notify authorization=absent body={\\\"amount\\\":34}", repo.Read(".netanything/recording.json"));
+        Assert.Contains("outgoing: rates GET /rate?currency=EUR authorization=present headers=x-api-key\"", repo.Read(".netanything/recording.json"));
+        Assert.Contains("outgoing: rates POST /notify authorization=absent content-type=application/json body={\\\"amount\\\":34}", repo.Read(".netanything/recording.json"));
     }
 
     [Fact]
@@ -40,7 +40,7 @@ public class OutgoingTests
         Assert.Equal(1, exitCode);
         Assert.Contains("10/11 steps match", output);
         Assert.Contains("=== notify", output);
-        Assert.Contains("+outgoing: rates POST /notify authorization=absent body={\"amount\":35}", output);
+        Assert.Contains("+outgoing: rates POST /notify authorization=absent content-type=application/json body={\"amount\":35}", output);
     }
 
     [Fact]
@@ -53,7 +53,7 @@ public class OutgoingTests
 
         Assert.Equal(1, exitCode);
         Assert.Contains("=== rates", output);
-        Assert.Contains("/rate?currency=USD authorization=present (no recorded answer)", output);
+        Assert.Contains("/rate?currency=USD authorization=present headers=x-api-key (no recorded answer)", output);
         Assert.Equal(1, repo.UpstreamCalls("/rate"));
     }
 
@@ -66,6 +66,7 @@ public class OutgoingTests
         var committed = repo.Read(".netanything/outgoing.json") + repo.Read(".netanything/recording.json");
 
         Assert.DoesNotContain("secret-token", committed);
+        Assert.DoesNotContain("fixture-key", committed);
         Assert.DoesNotContain("upstream-session", committed);
     }
 
@@ -94,5 +95,73 @@ public class OutgoingTests
 
         Assert.Equal(1, exitCode);
         Assert.Contains("outgoing.json was changed after recording", output);
+    }
+
+    [Fact]
+    public async Task Gate_fails_when_the_app_stops_sending_a_header_it_used_to_send()
+    {
+        using var repo = new TargetRepo(withUpstream: true);
+        await repo.RecordAndCommit();
+
+        var (exitCode, output) = await repo.Run("outgoing-header", "gate");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("=== rates", output);
+        Assert.Contains("-outgoing: rates GET /rate?currency=EUR authorization=present headers=x-api-key", output);
+    }
+
+    [Fact]
+    public async Task Record_refuses_a_baseline_in_which_a_call_got_no_recorded_answer()
+    {
+        using var repo = new TargetRepo(withUpstream: true);
+        repo.Write(".netanything/requests.json", """[ { "id": "quote", "method": "GET", "path": "/quote" } ]""");
+        repo.Commit("a call whose address changes on every run");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("got no recorded answer", output);
+        Assert.False(File.Exists(Path.Combine(repo.Path, ".netanything", "recording.json")));
+    }
+
+    [Fact]
+    public async Task Record_refuses_a_placeholder_for_a_stand_in_that_is_not_configured()
+    {
+        using var repo = new TargetRepo(withUpstream: true);
+        repo.Write(".netanything/config.json", repo.Read(".netanything/config.json").Replace("{standIn:rates}", "{standIn:rate}"));
+        repo.Commit("misspelt stand-in");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("{standIn:rate}", output);
+    }
+
+    [Fact]
+    public void Calls_made_in_a_different_order_are_a_difference()
+    {
+        Response Step(params string[] calls) => new("pay", 200, new Dictionary<string, string>(), [], "ok", Outgoing: calls);
+
+        var diffs = Behaviour.Diff(
+            [Behaviour.View(Step("payments POST /capture", "payments POST /confirm"), [])],
+            [Behaviour.View(Step("payments POST /confirm", "payments POST /capture"), [])]);
+
+        Assert.Single(diffs);
+    }
+
+    [Fact]
+    public void A_rule_proposed_for_noise_in_the_response_does_not_hide_a_change_in_an_outgoing_call()
+    {
+        const string customer = "11111111-2222-3333-4444-555555555555";
+        Response Step(string orderRef, string customerId) =>
+            new("pay", 200, new Dictionary<string, string>(), [], $"<p>Order {orderRef}</p>", Outgoing: [$"payments POST /charge body={{\"customer\":\"{customerId}\"}}"]);
+        var rules = Behaviour.ProposeRules(
+            [Step("3c0b9475-0d5a-44a8-bc82-49f17d026651", customer)], [Step("1d6a27d7-b86a-48a0-bc23-ed7eaf782a2e", customer)], []).Rules.ToArray();
+
+        var diffs = Behaviour.Diff(
+            [Behaviour.View(Step("3c0b9475-0d5a-44a8-bc82-49f17d026651", customer), rules)],
+            [Behaviour.View(Step("1d6a27d7-b86a-48a0-bc23-ed7eaf782a2e", "99999999-2222-3333-4444-555555555555"), rules)]);
+
+        Assert.Single(diffs);
     }
 }

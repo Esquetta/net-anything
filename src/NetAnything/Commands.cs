@@ -30,6 +30,16 @@ public static class Commands
             return 1;
         }
 
+        // A call the stand-in could not answer means the app ran on an error path; that is no baseline.
+        var unanswered = first.Concat(second).SelectMany(response => (response.Outgoing ?? []).Where(call => call.EndsWith(StandIns.NoAnswer, StringComparison.Ordinal)).Select(call => $"  {response.StepId}: {call}")).Distinct().ToList();
+        if (unanswered.Count > 0)
+        {
+            output.WriteLine("FAIL: these calls got no recorded answer when the app was run again, so there is no baseline:");
+            unanswered.ForEach(output.WriteLine);
+            output.WriteLine("The address or body of such a call changes on every run. Make it stable for the recording.");
+            return 1;
+        }
+
         var existing = workspace.ScrubRules;
         var proposal = Behaviour.ProposeRules(first, second, existing);
         ScrubRule[] rules = [.. existing, .. proposal.Rules];
@@ -53,7 +63,7 @@ public static class Commands
         output.WriteLine($"Recorded {first.Count} steps; two runs of the unchanged app match.");
         foreach (var rule in proposal.Rules)
         {
-            output.WriteLine($"  new scrub rule: {rule.Why}");
+            output.WriteLine($"  new scrub rule ({string.Join(", ", rule.In)}): {rule.Why}");
         }
 
         WriteIncomparable(output, rules);
@@ -69,7 +79,16 @@ public static class Commands
 
         if (usesStandIns)
         {
-            output.WriteLine($"  note: {Workspace.FolderName}/outgoing.json holds {answers.Count} answers of the real services as they were received. Read it before you commit it, and record against test accounts.");
+            output.WriteLine($"  note: {Workspace.FolderName}/outgoing.json holds {answers.Count} answers of the real services as they were received, and recording.json holds the addresses and bodies of the app's calls. Read both before you commit them, and record against test accounts.");
+            foreach (var outage in answers.Where(answer => answer.Status >= 500))
+            {
+                output.WriteLine($"  note: {outage.StandIn} answered {outage.Method} {outage.Path} with {outage.Status}; that error is now what every gate replays.");
+            }
+
+            foreach (var unused in workspace.Config.StandIns!.Where(standIn => answers.All(answer => answer.StandIn != standIn.Name)))
+            {
+                output.WriteLine($"  note: the app never called the stand-in '{unused.Name}'. Check that the app's address for it uses {{standIn:{unused.Name}}}.");
+            }
         }
 
         output.WriteLine($"Commit {Workspace.FolderName}/ by itself, on the base branch, before changing the app.");

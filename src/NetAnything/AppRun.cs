@@ -199,6 +199,13 @@ public static partial class AppRun
             responses.Add(response);
         }
 
+        if (standIns.Any && responses.Count > 0)
+        {
+            // A call the app makes just after answering the last request would otherwise never be seen.
+            await Task.Delay(300);
+            responses[^1] = responses[^1] with { Outgoing = [.. responses[^1].Outgoing ?? [], .. standIns.TakeCalls()] };
+        }
+
         if (databases.Any)
         {
             var numbered = Databases.NumberGuids([.. responses.Select(response => response.Database ?? [])]);

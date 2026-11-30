@@ -102,9 +102,17 @@ public static class FixtureApp
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, $"{upstream}/rate?currency={(variant == "outgoing-extra" ? "USD" : "EUR")}");
             request.Headers.TryAddWithoutValidation("Authorization", "Bearer secret-token");
+            if (variant != "outgoing-header")
+            {
+                request.Headers.TryAddWithoutValidation("X-Api-Key", "fixture-key");
+            }
+
             using var response = await client.SendAsync(request);
             return Results.Text(response.IsSuccessStatusCode ? await response.Content.ReadAsStringAsync() : $"rates unavailable ({(int)response.StatusCode})");
         });
+
+        // A call whose address is different on every run; it can be recorded but never answered again.
+        app.MapGet("/quote", async () => Results.Text((await client.GetAsync($"{upstream}/rate?nonce={Guid.NewGuid()}")).StatusCode.ToString()));
 
         // The "outgoing" variant answers as before but tells the other service a different amount.
         app.MapPost("/notify", async () =>

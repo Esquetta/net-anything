@@ -21,7 +21,8 @@ public static partial class Behaviour
         lines.AddRange(response.SetCookies.Select(c => "set-cookie: " + Scrub(c, "cookie", response, rules)).Order(StringComparer.Ordinal));
 
         lines.AddRange((response.Database ?? []).Select(change => "database: " + Scrub(change, "database", response, rules)).Order(StringComparer.Ordinal));
-        lines.AddRange((response.Outgoing ?? []).Select(call => "outgoing: " + Scrub(call, "outgoing", response, rules)).Order(StringComparer.Ordinal));
+        // Calls stay in the order they were made: capture before confirm is not the same as confirm before capture.
+        lines.AddRange((response.Outgoing ?? []).Select(call => "outgoing: " + Scrub(call, "outgoing", response, rules)));
 
         var incomparable = rules.FirstOrDefault(rule => rule.Incomparable && AppliesTo(rule, response));
         // Errors are compared by type; the message and the stack trace are not behaviour.
@@ -84,7 +85,9 @@ public static partial class Behaviour
     {
         var rules = existing.ToList();
         var proposed = new List<ScrubRule>();
-        foreach (var candidate in Catalogue)
+        // Each place a rule could apply is decided by itself: noise in a response body must not switch the rule on
+        // for the same step's cookies, headers or outgoing calls.
+        foreach (var candidate in Catalogue.SelectMany(candidate => candidate.Rule.In.Select(place => candidate with { Rule = candidate.Rule with { In = [place] } })))
         {
             ScrubRule[] withCandidate = [.. rules, candidate.Rule];
             var steps = first.Zip(second)

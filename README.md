@@ -4,7 +4,7 @@ Record how an app behaves, let your coding agent upgrade it, and gate on identic
 
 Upgrade tooling stops at "it builds and the tests pass". `net-anything` records what the running app answered before the upgrade and refuses the upgrade until it answers the same way afterwards. It is a tool your agent drives; it never calls a model itself.
 
-Status: early. It covers the HTTP responses of one ASP.NET Core app and what each request leaves in its database. See [docs/STATUS.md](docs/STATUS.md) for what is verified and what is not.
+Status: early. It covers the HTTP responses of one ASP.NET Core app, what each request leaves in its database, and the calls it makes to other HTTP services. See [docs/STATUS.md](docs/STATUS.md) for what is verified and what is not.
 
 ## How it works
 
@@ -35,7 +35,7 @@ FAIL
 
 Server errors are compared by exception type, not by message.
 
-`net-anything selftest` proves this on your machine: it records a built-in fixture app and runs 17 checks. The gate must pass the unchanged app and an app whose error message alone changed, and refuse seven planted faults and eight tampering attempts.
+`net-anything selftest` proves this on your machine: it records a built-in fixture app and runs 18 checks. The gate must pass the unchanged app and an app whose error message alone changed, and refuse eight planted faults and eight tampering attempts.
 
 ## Setup
 
@@ -100,6 +100,27 @@ Add the app's test databases and `record` also stores, per step, which rows the 
 - The tool only reads. `resetDatabase` is your command; it runs before every start so that each run begins with the same data, and it is required.
 - Use a database made for this, with made-up data. The reset command you write will delete it, and its rows end up in the committed recording.
 - Generated GUID keys are stored as numbers per column (`<GUID Orders.Id#2>`), so a request that touches a different row than before is still seen.
+
+### Services the app calls
+
+List the HTTP services the app depends on and point the app at the tool's stand-ins. `record` asks each real service once and keeps its answers; after that, and in every `gate`, the stand-in answers and the real service is not contacted. The calls the app makes are compared too:
+
+```text
+=== notify
+-outgoing: payments POST /charge authorization=present body={"amount":34}
++outgoing: payments POST /charge authorization=present body={"amount":35}
+```
+
+```json
+"start": { "command": "dotnet", "args": ["run", "--project", "src/Web"],
+           "environment": { "Payments__BaseUrl": "{standIn:payments}" } },
+"standIns": [ { "name": "payments", "upstream": "https://sandbox.payments.example" } ]
+```
+
+- The app's address for the service must come from configuration; `{standIn:name}` is replaced by the stand-in's address.
+- A call that was not recorded gets an error from the stand-in and fails the step.
+- The answers are stored in `.netanything/outgoing.json` as received, because they have to be replayed. `Authorization` and `Set-Cookie` headers are never stored, and the app's `Authorization` header is written only as present or absent. Everything else is: record against a sandbox or test account and read the file before you commit it.
+- HTTP only.
 
 `gate` checks that the recording was committed on the base branch (`origin/HEAD`, else `main`, else `master`); pass another with `--base <branch>`. Its first output line names the branch and commit it used, so a reviewer can see what the gate was anchored to.
 

@@ -38,6 +38,11 @@ public static class RecordingLock
 
         foreach (var (file, hash) in workspace.HashLockedFiles())
         {
+            if (!recorded.Files.ContainsKey(file))
+            {
+                throw new ToolException($"{Workspace.FolderName}/lock.json was written by an older version of the tool. Record again on the original code.");
+            }
+
             if (recorded.Files.GetValueOrDefault(file) != hash)
             {
                 throw new ToolException($"{Workspace.FolderName}/{file} was changed after recording. Restore it; the recording is not yours to edit.");
