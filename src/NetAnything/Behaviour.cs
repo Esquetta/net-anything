@@ -136,7 +136,7 @@ public static partial class Behaviour
     }
 
     // Developer exception page ("<div class="titleerror">Type: message</div>") or a plain-text dump ("Namespace.Type: message").
-    [GeneratedRegex(@"(?:class=""titleerror"">|^)(?:[\w.]+\.)?(\w+(?:Exception|Error))\b", RegexOptions.Multiline)]
+    [GeneratedRegex(@"(?:class=""titleerror"">\s*|^)(?:[\w.]+\.)?(\w+(?:Exception|Error)):", RegexOptions.Multiline)]
     private static partial Regex ExceptionType();
 
 // Two runs seconds apart can render the same clock value; a value within a day of now is still the clock.

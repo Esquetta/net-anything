@@ -24,9 +24,13 @@ public static class Cli
                 case "record" when args.Length == 1:
                     return await Commands.RecordAsync(workspace, output, appEnvironment);
                 case "gate" when args.Length == 1:
-                    return await Commands.GateAsync(workspace, output, appEnvironment);
+                    return await Commands.GateAsync(workspace, output, appEnvironment, baseBranch: null);
+                case "gate" when args.Length == 3 && args[1] == "--base":
+                    return await Commands.GateAsync(workspace, output, appEnvironment, baseBranch: args[2]);
+                case "selftest" when args.Length == 1:
+                    return await Selftest.RunAsync(output);
                 default:
-                    output.WriteLine("Usage: net-anything <record|gate|selftest>");
+                    output.WriteLine("Usage: net-anything record | gate [--base <branch>] | selftest");
                     return 2;
             }
         }

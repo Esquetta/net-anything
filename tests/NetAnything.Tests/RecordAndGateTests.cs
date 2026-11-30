@@ -100,7 +100,8 @@ public class RecordAndGateTests
     {
         using var repo = new TargetRepo();
         await repo.RecordAndCommit();
-        repo.Write(".netanything/scrub.json", repo.Read(".netanything/scrub.json").Replace("[\n", "[\n  { \"why\": \"x\", \"in\": [\"body\"], \"pattern\": \"\", \"replace\": \"\", \"step\": \"items\", \"incomparable\": true },\n"));
+        repo.Write(".netanything/scrub.json", "[ { \"why\": \"x\", \"in\": [\"body\"], \"pattern\": \"\", \"replace\": \"\", \"step\": \"items\", \"incomparable\": true },"
+            + repo.Read(".netanything/scrub.json").TrimStart()[1..]);
         repo.Commit("hide the step that fails");
 
         var (exitCode, output) = await repo.Run("body", "gate");

@@ -5,6 +5,7 @@ public static class Commands
     /// <summary>Runs the unchanged app twice, explains the noise between the runs, and writes a locked recording.</summary>
     public static async Task<int> RecordAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment)
     {
+        var baseCommit = RecordingLock.BaseCommitForRecording(workspace);
         var first = await AppRun.ReplayAsync(workspace, appEnvironment);
         var second = await AppRun.ReplayAsync(workspace, appEnvironment);
 
@@ -33,7 +34,7 @@ public static class Commands
 
         workspace.Write("scrub.json", rules);
         workspace.Write("recording.json", new Recording([.. Behaviour.Views(first, rules)]));
-        workspace.Write("lock.json", new Lock("", workspace.HashLockedFiles()));
+        workspace.Write("lock.json", new Lock(baseCommit, workspace.HashLockedFiles()));
 
         output.WriteLine($"Recorded {first.Count} steps; two runs of the unchanged app match.");
         foreach (var rule in proposal.Rules)
@@ -47,8 +48,9 @@ public static class Commands
     }
 
     /// <summary>Passes only when every recorded step still gets the same answer.</summary>
-    public static async Task<int> GateAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment)
+    public static async Task<int> GateAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment, string? baseBranch)
     {
+        RecordingLock.Verify(workspace, baseBranch);
         var recording = workspace.Recording;
         var rules = workspace.ScrubRules;
         var current = await AppRun.ReplayAsync(workspace, appEnvironment);
