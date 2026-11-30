@@ -28,6 +28,19 @@ public static class FixtureApp
     public static async Task<int> RunAsync(string url)
     {
         var variant = Environment.GetEnvironmentVariable(VariantVariable) ?? "";
+        if (variant == "noisy-crash")
+        {
+            // An early error followed by so much routine output that the error is far from the end.
+            Console.WriteLine("fail: Fixture[0]");
+            Console.WriteLine("      seeding failed: the model has pending changes");
+            for (var request = 0; request < 200; request++)
+            {
+                Console.WriteLine($"info: request {request} handled");
+            }
+
+            return 1;
+        }
+
         if (variant == "crash")
         {
             Console.Error.WriteLine("fixture: the crash variant refuses to start");

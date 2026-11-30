@@ -31,7 +31,7 @@ public static partial class AppRun
         RequireNothingListening(config);
         await ResetDatabasesAsync(config, databases, workspace.RepoDirectory, appEnvironment);
         await using var standIns = await StandIns.StartAsync(config, storedAnswers);
-        var printed = new ConcurrentQueue<string>();
+        var printed = new AppOutput();
         using var process = Start(config.Start, config, workspace.RepoDirectory, appEnvironment, standIns.Expand, printed);
         _running = process;
         try
@@ -59,7 +59,7 @@ public static partial class AppRun
                 process.WaitForExit();
             }
 
-            failure.AppOutput = [.. printed];
+            failure.AppOutput = printed.Lines();
             throw;
         }
         finally
@@ -71,6 +71,61 @@ public static partial class AppRun
                 await process.WaitForExitAsync();
             }
         }
+    }
+
+    /// <summary>
+    /// What is kept of the app's output to explain a failed run: the first lines that look like errors, with the
+    /// lines that follow them, and the last few lines whatever they are. An app logs far more than fits, and the
+    /// line that explains a failure is rarely among the last ones.
+    /// </summary>
+    private sealed partial class AppOutput
+    {
+        private const int ErrorLinesKept = 24;
+        private const int LastLinesKept = 8;
+        private const int LinesAfterAnError = 3;
+
+        private readonly System.Threading.Lock _gate = new();
+        private readonly List<string> _errors = [];
+        private readonly Queue<string> _last = new();
+        private int _following;
+
+        public void Keep(string? line)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                return;
+            }
+
+            line = line.Length > 300 ? line[..300] + " ..." : line;
+            lock (_gate)
+            {
+                var looksLikeAnError = LooksLikeAnError().IsMatch(line);
+                if (_errors.Count < ErrorLinesKept && (looksLikeAnError || (_following > 0 && char.IsWhiteSpace(line[0]))))
+                {
+                    _errors.Add(line);
+                    _following = looksLikeAnError ? LinesAfterAnError : _following - 1;
+                    return;
+                }
+
+                _following = 0;
+                _last.Enqueue(line);
+                if (_last.Count > LastLinesKept)
+                {
+                    _last.Dequeue();
+                }
+            }
+        }
+
+        public IReadOnlyList<string> Lines()
+        {
+            lock (_gate)
+            {
+                return _errors.Count > 0 && _last.Count > 0 ? [.. _errors, "...", .. _last] : [.. _errors, .. _last];
+            }
+        }
+
+        [GeneratedRegex(@"^(fail|crit|fatal)\b|\berror\b|exception|unhandled", RegexOptions.IgnoreCase)]
+        private static partial Regex LooksLikeAnError();
     }
 
     private static Process? _running;
@@ -138,25 +193,8 @@ public static partial class AppRun
         }
     }
 
-    /// <summary>How many of the app's last printed lines are kept to show when a run fails.</summary>
-    private const int KeptLines = 30;
-
-    private static Process Start(StartConfig command, Config config, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment, Func<string, string> expandStandIns, ConcurrentQueue<string>? printed = null)
+    private static Process Start(StartConfig command, Config config, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment, Func<string, string> expandStandIns, AppOutput? printed = null)
     {
-        void Keep(string? line)
-        {
-            if (printed is null || string.IsNullOrWhiteSpace(line))
-            {
-                return;
-            }
-
-            printed.Enqueue(line.Length > 300 ? line[..300] + " ..." : line);
-            while (printed.Count > KeptLines)
-            {
-                printed.TryDequeue(out _);
-            }
-        }
-
         string Expand(string value) => expandStandIns(value.Replace("{baseUrl}", config.BaseUrl));
 
         var start = new ProcessStartInfo(command.Command)
@@ -184,8 +222,8 @@ public static partial class AppRun
             var process = Process.Start(start) ?? throw new ToolException($"'{command.Command}' did not start.");
             // The output is not part of the recording. It is drained so that a full pipe cannot block the app,
             // and its last lines are kept in memory in case the run fails.
-            process.OutputDataReceived += (_, line) => Keep(line.Data);
-            process.ErrorDataReceived += (_, line) => Keep(line.Data);
+            process.OutputDataReceived += (_, line) => printed?.Keep(line.Data);
+            process.ErrorDataReceived += (_, line) => printed?.Keep(line.Data);
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
             process.StandardInput.Close();

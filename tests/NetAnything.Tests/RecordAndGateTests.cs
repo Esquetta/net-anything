@@ -98,6 +98,19 @@ public class RecordAndGateTests
     }
 
     [Fact]
+    public async Task An_error_the_app_logged_early_is_still_shown_after_a_lot_of_other_output()
+    {
+        using var repo = new TargetRepo();
+        await repo.RecordAndCommit();
+
+        var (_, output) = await repo.Run("noisy-crash", "gate");
+
+        Assert.Contains("seeding failed: the model has pending changes", output);
+        Assert.DoesNotContain("request 150 handled", output);
+        Assert.Contains("request 199 handled", output);
+    }
+
+    [Fact]
     public async Task A_passing_gate_does_not_show_the_apps_output()
     {
         using var repo = new TargetRepo();

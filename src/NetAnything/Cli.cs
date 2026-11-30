@@ -50,7 +50,7 @@ public static class Cli
             output.WriteLine(error is ToolException ? $"FAIL: {error.Message}" : $"FAIL: {error.GetType().Name}: {error.Message}");
             if (error is ToolException { AppOutput.Count: > 0 } failure)
             {
-                output.WriteLine($"Last output of the app ({failure.AppOutput.Count} lines):");
+                output.WriteLine("Last output of the app (its first error lines, then its last lines):");
                 foreach (var line in failure.AppOutput)
                 {
                     output.WriteLine("  | " + line);
