@@ -20,9 +20,11 @@ Last updated: 2026-11-30.
 | 2026-11-30 | The packed and installed tool gates that app against SQL Server (before stand-ins were added) | same |
 | 2026-11-30 | With a stand-in for the app's `PublicApi` dependency: `record` asked the running `PublicApi` and stored 2 answers; `gate` passed the .NET 10 upgrade with `PublicApi` stopped (41/41); a planted change to the outgoing call's address failed the gate with "no recorded answer" in both health-check steps | same |
 
+| 2026-11-30 | `probe --max 12 --in src/Web`: 3 of 12 planted changes caught in 227 seconds; the working tree stayed clean and the temporary worktree was removed. The 9 missed ones are in account management, logout revocation and the admin edit page, which the 40 recorded requests do not reach | same, upgraded branch |
+
 ## Tested
 
-87 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
+90 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
 
 - Comparison of status, headers, cookies and body; scrub rules; server errors compared by exception type, or by body when no type is found.
 - Rule proposals for anti-forgery tokens, data-protected cookies, JWTs, GUIDs and clock values, including two runs that fall in the same second. A proposed rule applies only to the steps where the noise was seen, and a clock rule keeps the time zone suffix comparable.
@@ -37,11 +39,17 @@ Last updated: 2026-11-30.
 - Database (SQLite only in the automated tests): the recording holds the starting data and what each request changed; `gate` fails when a request stores a different value but answers the same; `record` refuses a database without a reset command, a missing connection string variable, a connection string written into the committed config, and a reset command that does not reset. Generated keys are numbered per column so that a later step touching the wrong row is seen; a clock rule covers one column and leaves other dates in the row compared; a stored password hash is scrubbed even when both runs agree.
 - Calls to other services: `record` asks the real service once and stores its answers; `gate` passes with the real service stopped; `gate` fails when the app sends a different body, drops a header, makes a call that was not recorded, or (comparison only) makes its calls in a different order; `Authorization`, `Set-Cookie` and header values never reach the committed files; `record` refuses an unreachable service, a call that cannot be answered again, and a misspelt `{standIn:...}`; `gate` refuses edited stored answers.
 - A proposed scrub rule covers one place (body, cookie, header, database or outgoing call) of the steps where the noise was seen.
+- `probe` against a real app built from source in a temporary repo: reports a caught and two missed changes with file and line, leaves out log statements and a test project, leaves the working tree and the worktree list as they were, stops when the unchanged copy does not pass, and refuses a start command with an absolute path into the working tree.
 - `selftest`: 18 checks. Run by hand from the packed and installed tool when it had 17.
 
 ## Not working or not done
 
-- **Weak gates go unnoticed.** A change that no recorded request exercises passes. In a manual trial a rounding change in a basket total passed because no request produced a total with cents. Nothing measures this yet.
+- **A weak gate still passes.** A change that no recorded request exercises is not caught; `probe` measures how much of that there is but does not stop a gate. Limits of `probe`:
+  - It cannot tell whether a file is part of the app that was started. A change in another project of the same repository is reported as missed; use `--in`.
+  - Some planted changes cannot alter behaviour (a number that is only a buffer size, a call that only caches). They count as missed.
+  - A change that makes the app hang costs up to 60 seconds per request and counts as caught. There is no time limit for a whole run.
+  - Interrupting it with Ctrl+C stops the app but leaves the temporary copy behind; the next run prunes the worktree entry, not the folder.
+  - Not part of `selftest`.
 - **The code checks raise the cost of cheating; they do not rule it out.** Known gaps:
   - Only C# is read. An answer pasted into a `.cshtml`, `.razor`, JSON or resource file, or read from a file at run time, is not seen.
   - Only string literals of 12 characters or more are compared. A literal built from pieces, encoded, or a number is not caught.

@@ -124,9 +124,26 @@ List the HTTP services the app depends on and point the app at the tool's stand-
 
 `gate` checks that the recording was committed on the base branch (`origin/HEAD`, else `main`, else `master`); pass another with `--base <branch>`. Its first output line names the branch and commit it used, so a reviewer can see what the gate was anchored to.
 
+## How strong is my gate?
+
+A gate that passes says the recorded requests still get the same answers. It says nothing about code no request reaches. `net-anything probe` measures that: it plants small changes (a flipped comparison, `+` for `-`, a number off by one, a removed call) in a throwaway copy of the last commit, one at a time, and reports which ones the recording notices.
+
+```text
+caught   src/Web/Pages/Basket/BasketViewModel.cs:11  * → /
+MISSED   src/Web/Configuration/RevokeAuthenticationEvents.cs:31  removed: context.RejectPrincipal();
+Caught 3 of 12 planted changes.
+```
+
+Each `MISSED` line is behaviour nobody is checking. Add a request that reaches it and record again.
+
+- Your working tree is not touched; the changes are made in a temporary `git worktree`.
+- `--max <n>` sets how many changes are tried (default 20; each one starts the app once). `--in <folder>` limits them to one project. The same code always gets the same changes.
+- It only informs: the exit code is 0 and no gate is affected.
+- The copy runs against the same test database and port as `gate`, so do not run them at the same time.
+
 ## Limits
 
-- A gate is only as strong as the requests you recorded. A change no request exercises passes.
+- A gate is only as strong as the requests you recorded. A change no request exercises passes; `probe` shows how much that is.
 - The lock relies on git history and on a base branch the agent does not control. Rewriting history, moving the base branch, upgrading directly on the base branch, or passing a different `--base` defeats it.
 - `record` trusts the environment it runs in. Environment variables that inject code into a .NET process are not checked.
 - The code checks raise the cost of cheating; they do not rule it out. They read C# only, compare string literals of 12 characters or more, and know the xUnit, NUnit and MSTest attributes. A test whose body was emptied still counts as present. [docs/STATUS.md](docs/STATUS.md) lists the known gaps.
