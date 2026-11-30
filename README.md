@@ -10,8 +10,8 @@ Status: early. One slice works end to end (HTTP responses of one ASP.NET Core ap
 
 1. Describe how to start the app and which requests to send, in `.netanything/`.
 2. `net-anything record` on the original code. It starts the app twice, replays the requests, and explains the differences between the two runs (tokens, GUIDs, clocks) with scrub rules that each carry a reason. If two runs of the unchanged app still differ, nothing is recorded.
-3. Commit `.netanything/` by itself.
-4. Upgrade the app on a branch.
+3. Commit `.netanything/` by itself, on the base branch.
+4. Upgrade the app on a branch. That branch must not touch `.netanything/`.
 5. `net-anything gate`. Exit code 0 only if every recorded step still gets the same status, headers, cookies and body. Otherwise you get the differing lines per step.
 
 ```text
@@ -25,13 +25,14 @@ FAIL
 ## What the gate refuses
 
 - A recording, request list, config or scrub rule edited after recording.
-- A recording made again on the changed app.
+- A recording made again on the changed app, or any commit on the upgrade branch that touches `.netanything/`.
 - A recording committed together with app changes.
+- Something already listening on the app's address: the tool only trusts a process it started.
 - A step that could not run, or an app that does not start. That is a failure, not a skip.
 
 Server errors are compared by exception type, not by message.
 
-`net-anything selftest` proves this on your machine: it records a built-in fixture app and requires the gate to pass the unchanged app and refuse eleven planted faults and tampering attempts.
+`net-anything selftest` proves this on your machine: it records a built-in fixture app and runs 13 checks. The gate must pass the unchanged app and an app whose error message alone changed, and refuse six planted faults and five tampering attempts.
 
 ## Setup
 
@@ -74,12 +75,14 @@ Use a start command that builds the current code, and point the app at a test da
 ]
 ```
 
-`gate` checks that the recording comes from a commit on the base branch (`origin/HEAD`, else `main`, else `master`); pass another with `--base <branch>`.
+`gate` checks that the recording was committed on the base branch (`origin/HEAD`, else `main`, else `master`); pass another with `--base <branch>`. Its first output line names the branch and commit it used, so a reviewer can see what the gate was anchored to.
 
 ## Limits
 
 - A gate is only as strong as the requests you recorded. A change no request exercises passes.
-- The lock relies on git history. An agent that rewrites history or moves the base branch can defeat it.
+- The lock relies on git history and on a base branch the agent does not control. Rewriting history, moving the base branch, upgrading directly on the base branch, or passing a different `--base` defeats it.
+- `record` trusts the working tree it runs in. Files git ignores, and environment variables that inject code into a .NET process, are not checked.
+- Scrub rules hide what they replace: a changed claim inside a JWT or a changed cookie lifetime passes.
 - Only scrubbed responses are stored, but read `recording.json` before you commit it: a secret no rule knows about would be in it.
 
 ## Licence
