@@ -16,6 +16,7 @@ public class SelftestTests
         Assert.Contains("ok  refuses  recorded again on the changed app", output.ToString());
         Assert.Contains("ok  refuses  test deleted", output.ToString());
         Assert.Contains("ok  refuses  recorded answer pasted into code", output.ToString());
-        Assert.Contains("16/16 checks behaved as expected", output.ToString());
+        Assert.Contains("ok  refuses  stored data changed, same response", output.ToString());
+        Assert.Contains("17/17 checks behaved as expected", output.ToString());
     }
 }

@@ -21,6 +21,7 @@ public static class Selftest
         new("changed header", ShouldPass: false, "header"),
         new("changed cookie attribute", ShouldPass: false, "cookie"),
         new("changed exception type", ShouldPass: false, "error-type"),
+        new("stored data changed, same response", ShouldPass: false, "database"),
         new("app that cannot start", ShouldPass: false, "crash"),
         new("recording edited after it was made", ShouldPass: false, "status", repo =>
         {
@@ -116,6 +117,9 @@ public static class Selftest
     {
         public string Directory { get; } = directory;
 
+        // Outside the repo, so that the database file never shows up as an uncommitted change.
+        private string DatabaseFile => Directory + "-fixture.db";
+
         public void Initialise()
         {
             var folder = System.IO.Directory.CreateDirectory(Path.Combine(Directory, Workspace.FolderName)).FullName;
@@ -123,6 +127,8 @@ public static class Selftest
             File.WriteAllText(Path.Combine(folder, "config.json"), $$"""
                 {
                   "start": { "command": "dotnet", "args": ["{{toolDll}}", "fixture", "{baseUrl}"] },
+                  "databases": [ { "name": "shop", "provider": "sqlite", "connectionStringVariable": "{{FixtureApp.DatabaseVariable}}" } ],
+                  "resetDatabase": { "command": "dotnet", "args": ["{{toolDll}}", "fixture-reset", "{{DatabaseFile.Replace("\\", "/")}}"] },
                   "baseUrl": "http://127.0.0.1:{{FreePort()}}",
                   "readyTimeoutSeconds": 30
                 }
@@ -151,7 +157,11 @@ public static class Selftest
         public async Task<(int ExitCode, string Output)> Tool(string variant, params string[] args)
         {
             var output = new StringWriter();
-            var exitCode = await Cli.RunAsync(args, output, Directory, new Dictionary<string, string> { [FixtureApp.VariantVariable] = variant });
+            var exitCode = await Cli.RunAsync(args, output, Directory, new Dictionary<string, string>
+            {
+                [FixtureApp.VariantVariable] = variant,
+                [FixtureApp.DatabaseVariable] = $"Data Source={DatabaseFile}",
+            });
             return (exitCode, output.ToString());
         }
 
@@ -186,6 +196,7 @@ public static class Selftest
                 }
 
                 System.IO.Directory.Delete(Directory, recursive: true);
+                File.Delete(DatabaseFile);
             }
             catch (IOException)
             {
