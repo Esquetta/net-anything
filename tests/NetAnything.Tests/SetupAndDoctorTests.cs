@@ -120,11 +120,117 @@ public class SetupAndDoctorTests
     {
         using var repo = new TargetRepo();
         await repo.RecordAndCommit();
-        repo.Write(".netanything/recording.json", repo.Read(".netanything/recording.json").Replace("status: 400", "status: 404"));
+        var recorded = repo.Read(".netanything/recording.json");
+        repo.Write(".netanything/recording.json", recorded.Replace("status: 400", "status: 404"));
+        Assert.NotEqual(recorded, repo.Read(".netanything/recording.json"));
 
         var (exitCode, output) = await repo.Run("", "doctor");
 
         Assert.Equal(1, exitCode);
         Assert.Contains("FAIL  recording", output);
+    }
+
+    [Theory]
+    [InlineData("# Rules\n\n<!-- net-anything:start -->\nhalf a section\n\n## My own notes\n")]
+    [InlineData("# Rules\n\n<!-- net-anything:end -->\ntext\n<!-- net-anything:start -->\n")]
+    [InlineData("<!-- net-anything:start -->\na\n<!-- net-anything:end -->\n<!-- net-anything:start -->\nb\n<!-- net-anything:end -->\n")]
+    public async Task Setup_refuses_a_file_whose_markers_do_not_pair_up_and_leaves_it_alone(string agents)
+    {
+        using var repo = new TargetRepo();
+        repo.Write("AGENTS.md", agents);
+
+        var (exitCode, output) = await repo.Run("", "setup");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("AGENTS.md", output);
+        Assert.Equal(agents, repo.Read("AGENTS.md"));
+    }
+
+    [Fact]
+    public async Task Setup_keeps_the_line_endings_of_a_file_it_adds_to()
+    {
+        using var repo = new TargetRepo();
+        repo.Write("AGENTS.md", "# House rules\r\n\r\nUse tabs.\r\n");
+
+        await repo.Run("", "setup");
+
+        var agents = repo.Read("AGENTS.md");
+        Assert.StartsWith("# House rules\r\n\r\nUse tabs.\r\n", agents);
+        Assert.DoesNotContain("\n", agents.Replace("\r\n", ""));
+    }
+
+    [Fact]
+    public async Task Setup_does_not_overwrite_a_skill_file_someone_wrote_by_hand()
+    {
+        using var repo = new TargetRepo();
+        repo.Write(".claude/skills/net-anything/SKILL.md", "---\nname: net-anything\n---\nOur own workflow.\n");
+
+        var (exitCode, output) = await repo.Run("", "setup");
+
+        Assert.True(exitCode == 0, output);
+        Assert.Contains("Our own workflow.", repo.Read(".claude/skills/net-anything/SKILL.md"));
+        Assert.Contains("kept  .claude/skills/net-anything/SKILL.md", output);
+    }
+
+    [Fact]
+    public async Task Setup_says_to_commit_what_it_wrote_before_recording()
+    {
+        using var repo = RepoWithoutRecordingFolder();
+
+        var (_, output) = await repo.Run("", "setup");
+
+        Assert.Contains("Commit", output);
+        Assert.Contains("before you record", output);
+    }
+
+    [Fact]
+    public async Task Doctor_reports_a_broken_config_and_still_runs_the_other_checks()
+    {
+        using var repo = new TargetRepo();
+        repo.Write(".netanything/config.json", """{ "baseUrl": "http://127.0.0.1:5106" }""");
+
+        var (exitCode, output) = await repo.Run("", "doctor");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("FAIL  config", output);
+        Assert.Contains("requests", output);
+        Assert.DoesNotContain("Exception", output);
+    }
+
+    [Fact]
+    public async Task Doctor_does_not_print_the_arguments_of_the_start_command()
+    {
+        using var repo = new TargetRepo();
+        repo.Write(".netanything/config.json", repo.Read(".netanything/config.json").Replace("\"fixture\", \"{baseUrl}\"]", "\"fixture\", \"{baseUrl}\", \"--password=hunter2\"]"));
+
+        var (_, output) = await repo.Run("", "doctor");
+
+        Assert.DoesNotContain("hunter2", output);
+    }
+
+    [Fact]
+    public async Task Doctor_says_when_there_is_no_recording_yet()
+    {
+        using var repo = new TargetRepo();
+
+        var (exitCode, output) = await repo.Run("", "doctor");
+
+        Assert.True(exitCode == 0, output);
+        Assert.Contains("--    recording: none yet", output);
+        Assert.Contains("net-anything record", output);
+    }
+
+    [Fact]
+    public async Task Doctor_checks_the_recording_against_the_base_branch_it_is_given()
+    {
+        using var repo = new TargetRepo();
+        repo.Git("branch", "-m", "develop");
+        await repo.RecordAndCommit();
+
+        var (withoutBase, _) = await repo.Run("", "doctor");
+        var (withBase, output) = await repo.Run("", "doctor", "--base", "develop");
+
+        Assert.Equal(1, withoutBase);
+        Assert.True(withBase == 0, output);
     }
 }

@@ -34,11 +34,13 @@ public static class Cli
                 case "setup" when args.Length == 1:
                     return Setup.Run(workspace, output);
                 case "doctor" when args.Length == 1:
-                    return Doctor.Run(workspace, output, appEnvironment);
+                    return Doctor.Run(workspace, output, appEnvironment, baseBranch: null);
+                case "doctor" when args.Length == 3 && args[1] == "--base":
+                    return Doctor.Run(workspace, output, appEnvironment, baseBranch: args[2]);
                 case "selftest" when args.Length == 1:
                     return await Selftest.RunAsync(output);
                 default:
-                    output.WriteLine("Usage: net-anything setup | doctor | record | gate [--base <branch>] | probe [--max <n>] [--in <folder>] | selftest");
+                    output.WriteLine("Usage: net-anything setup | doctor [--base <branch>] | record | gate [--base <branch>] | probe [--max <n>] [--in <folder>] | selftest");
                     return 2;
             }
         }

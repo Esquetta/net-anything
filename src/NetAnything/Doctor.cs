@@ -8,35 +8,41 @@ namespace NetAnything;
 /// </summary>
 public static partial class Doctor
 {
-    public static int Run(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment)
+    public static int Run(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment, string? baseBranch)
     {
         var failures = 0;
 
-        void Report(string name, Func<string?> check)
+        void Report(string name, Func<string?> check, string notUsed = "not used")
         {
             try
             {
                 var detail = check();
-                output.WriteLine(detail is null ? $"--    {name}: not used" : $"ok    {name}: {detail}");
+                output.WriteLine(detail is null ? $"--    {name}: {notUsed}" : $"ok    {name}: {detail}");
             }
-            catch (ToolException problem)
+            catch (Exception problem)
             {
+                // One broken part must not hide the state of the others.
                 failures++;
-                output.WriteLine($"FAIL  {name}: {problem.Message}");
+                output.WriteLine(problem is ToolException ? $"FAIL  {name}: {problem.Message}" : $"FAIL  {name}: {problem.GetType().Name}: {problem.Message}");
             }
         }
 
         Report("git", () =>
         {
             RecordingLock.RequireRepoRoot(workspace.RepoDirectory);
-            return "repository root";
+            return "found, and this is the repository root";
         });
-        Report("dotnet", () => Version("dotnet", "--version") ?? throw new ToolException("the .NET SDK was not found."));
+        Report("dotnet", () => Version(workspace.RepoDirectory) ?? throw new ToolException("the .NET SDK was not found, or the one this repository asks for is not installed."));
 
         Config? config = null;
         Report("config", () =>
         {
             var loaded = workspace.Config;
+            if (loaded.Start?.Command is null || loaded.BaseUrl is null)
+            {
+                throw new ToolException($"{Workspace.FolderName}/config.json needs a start command and a baseUrl.");
+            }
+
             string[] texts = [loaded.Start.Command, loaded.BaseUrl, .. loaded.Start.Args ?? []];
             if (texts.Any(text => Placeholder().IsMatch(text)))
             {
@@ -52,7 +58,8 @@ public static partial class Doctor
             }
 
             config = loaded;
-            return $"starts with '{loaded.Start.Command} {string.Join(' ', loaded.Start.Args ?? [])}'";
+            // The arguments are not printed: they can hold a connection string or a key.
+            return $"starts '{loaded.Start.Command}' with {(loaded.Start.Args ?? []).Length} arguments";
         });
         Report("requests", () => $"{workspace.Requests.Length} steps");
 
@@ -86,11 +93,11 @@ public static partial class Doctor
                 return null;
             }
 
-            RecordingLock.Verify(workspace, baseBranch: null);
+            RecordingLock.Verify(workspace, baseBranch);
             return $"{workspace.Recording.Steps.Length} steps, untouched since it was made";
-        });
+        }, notUsed: "none yet");
 
-        if (!workspace.Exists("recording.json") && failures == 0)
+        if (!workspace.Exists("recording.json"))
         {
             output.WriteLine("Next: run 'net-anything record' on the original code, then commit .netanything/ by itself on the base branch.");
         }
@@ -98,12 +105,14 @@ public static partial class Doctor
         return failures == 0 ? 0 : 1;
     }
 
-    private static string? Version(string command, string argument)
+    private static string? Version(string repoDirectory)
     {
         try
         {
-            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(command, argument)
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("dotnet", "--version")
             {
+                // In the repository, so that a global.json asking for a missing SDK is noticed.
+                WorkingDirectory = repoDirectory,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
