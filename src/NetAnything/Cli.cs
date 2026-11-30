@@ -34,10 +34,10 @@ public static class Cli
                     return 2;
             }
         }
-        catch (ToolException error)
+        catch (Exception error)
         {
             // Anything that stops a check from running is a failure, never a skip.
-            output.WriteLine($"FAIL: {error.Message}");
+            output.WriteLine(error is ToolException ? $"FAIL: {error.Message}" : $"FAIL: {error.GetType().Name}: {error.Message}");
             return 1;
         }
     }

@@ -30,8 +30,18 @@ public static class Selftest
         }),
         new("scrub rule added after recording", ShouldPass: false, "body", repo =>
         {
-            repo.Edit("scrub.json", text => """[ { "why": "x", "in": ["body"], "pattern": "", "replace": "", "step": "items", "incomparable": true },""" + text.TrimStart()[1..]);
+            repo.Edit("scrub.json", text => """[ { "why": "x", "in": ["body"], "pattern": "", "replace": "", "steps": ["items"], "incomparable": true },""" + text.TrimStart()[1..]);
             repo.Commit("hide the failing step");
+            return Task.CompletedTask;
+        }),
+        new("recording and lock replaced together, app change left uncommitted", ShouldPass: false, "status", async repo =>
+        {
+            await repo.Tool("status", "record");
+            repo.Commit("record the changed behaviour");
+        }),
+        new("uncommitted edit to the recording", ShouldPass: false, "status", repo =>
+        {
+            repo.Edit("recording.json", text => text.Replace("status: 400", "status: 404"));
             return Task.CompletedTask;
         }),
         new("recorded again on the changed app", ShouldPass: false, "status", async repo =>
@@ -63,7 +73,7 @@ public static class Selftest
             foreach (var check in Checks)
             {
                 // Every check starts from the untouched recording, on its own branch.
-                repo.Git("switch", "-q", "-C", "check", "main");
+                repo.Git("checkout", "-q", "-f", "-B", "check", "main");
                 if (check.Tamper is not null)
                 {
                     await check.Tamper(repo);

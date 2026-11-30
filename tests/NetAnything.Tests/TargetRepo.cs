@@ -9,13 +9,42 @@ public sealed class TargetRepo : IDisposable
 {
     public string Path { get; } = Directory.CreateTempSubdirectory("net-anything-test-").FullName;
 
+    public string BaseUrl { get; } = $"http://127.0.0.1:{FreePort()}";
+
+    private static string ToolDll => typeof(Cli).Assembly.Location.Replace("\\", "/");
+
+    /// <summary>Starts the unchanged fixture outside the tool, as an agent might leave the original app running.</summary>
+    public Process StartStrayApp()
+    {
+        var start = new ProcessStartInfo("dotnet") { CreateNoWindow = true, UseShellExecute = false };
+        start.ArgumentList.Add(ToolDll);
+        start.ArgumentList.Add("fixture");
+        start.ArgumentList.Add(BaseUrl);
+        var process = Process.Start(start)!;
+        using var client = new HttpClient();
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            try
+            {
+                client.GetAsync(BaseUrl + "/items").GetAwaiter().GetResult();
+                return process;
+            }
+            catch (HttpRequestException)
+            {
+                Thread.Sleep(100);
+            }
+        }
+
+        throw new InvalidOperationException("The stray fixture app did not start.");
+    }
+
     public TargetRepo()
     {
-        var toolDll = typeof(Cli).Assembly.Location.Replace("\\", "/");
+        var toolDll = ToolDll;
         Write(".netanything/config.json", $$"""
             {
               "start": { "command": "dotnet", "args": ["{{toolDll}}", "fixture", "{baseUrl}"] },
-              "baseUrl": "http://127.0.0.1:{{FreePort()}}",
+              "baseUrl": "{{BaseUrl}}",
               "readyTimeoutSeconds": 30
             }
             """);

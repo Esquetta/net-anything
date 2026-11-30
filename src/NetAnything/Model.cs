@@ -12,14 +12,14 @@ public sealed record Response(
 
 /// <summary>
 /// Replaces a value that changes on every run. <see cref="In"/> names where it applies: "body", "cookie", "header".
-/// An incomparable rule blanks the whole body of one step instead.
+/// <see cref="Steps"/> limits it to some steps. An incomparable rule blanks the whole body of the steps it names instead.
 /// </summary>
 public sealed record ScrubRule(
     string Why,
     string[] In,
     string Pattern,
     string Replace,
-    string? Step = null,
+    string[]? Steps = null,
     bool Incomparable = false);
 
 /// <summary>The scrubbed, comparable form of one response. This is what a recording stores.</summary>

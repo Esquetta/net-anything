@@ -129,7 +129,7 @@ public class RecordAndGateTests
     {
         using var repo = new TargetRepo();
         await repo.RecordAndCommit();
-        repo.Write(".netanything/scrub.json", "[ { \"why\": \"x\", \"in\": [\"body\"], \"pattern\": \"\", \"replace\": \"\", \"step\": \"items\", \"incomparable\": true },"
+        repo.Write(".netanything/scrub.json", "[ { \"why\": \"x\", \"in\": [\"body\"], \"pattern\": \"\", \"replace\": \"\", \"steps\": [\"items\"], \"incomparable\": true },"
             + repo.Read(".netanything/scrub.json").TrimStart()[1..]);
         repo.Commit("hide the step that fails");
 
@@ -209,5 +209,78 @@ public class RecordAndGateTests
         var (exitCode, output) = await repo.Run("", "gate");
 
         Assert.True(exitCode == 0, output);
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_recording_and_lock_edited_together_on_the_upgrade_branch()
+    {
+        using var repo = new TargetRepo();
+        await repo.RecordAndCommit();
+        repo.Git("switch", "-q", "-c", "upgrade");
+        // The changed behaviour is recorded while the app change itself stays out of the commit,
+        // so the recording, its hashes and its base commit are all consistent.
+        var (recordExit, recordOutput) = await repo.Run("status", "record");
+        Assert.True(recordExit == 0, recordOutput);
+        repo.Commit("consistent recording and lock, app untouched in this commit");
+
+        var (exitCode, output) = await repo.Run("status", "gate");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("not part of main", output);
+    }
+
+    [Fact]
+    public async Task Gate_refuses_to_run_when_something_already_answers_on_the_app_address()
+    {
+        using var repo = new TargetRepo();
+        await repo.RecordAndCommit();
+        using var stray = repo.StartStrayApp();
+
+        var (exitCode, output) = await repo.Run("status", "gate");
+
+        stray.Kill(entireProcessTree: true);
+        Assert.Equal(1, exitCode);
+        Assert.Contains("already answering", output);
+    }
+
+    [Fact]
+    public async Task Record_refuses_a_recording_folder_that_is_not_at_the_repo_root()
+    {
+        using var repo = new TargetRepo();
+        Directory.Move(Path.Combine(repo.Path, ".netanything"), Path.Combine(Directory.CreateDirectory(Path.Combine(repo.Path, "sub")).FullName, ".netanything"));
+        repo.Commit("move the folder");
+        var output = new StringWriter();
+
+        var exitCode = await Cli.RunAsync(["record"], output, Path.Combine(repo.Path, "sub"));
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("root of the git repository", output.ToString());
+    }
+
+    [Fact]
+    public async Task Record_refuses_an_empty_request_list()
+    {
+        using var repo = new TargetRepo();
+        repo.Write(".netanything/requests.json", "[]");
+        repo.Commit("no requests");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("no steps", output);
+    }
+
+    [Fact]
+    public async Task A_broken_scrub_rule_is_reported_in_one_line()
+    {
+        using var repo = new TargetRepo();
+        repo.Write(".netanything/scrub.json", """[ { "why": "broken", "in": ["body"], "pattern": "(", "replace": "" } ]""");
+        repo.Commit("broken rule");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.StartsWith("FAIL:", output);
+        Assert.DoesNotContain("   at ", output);
     }
 }

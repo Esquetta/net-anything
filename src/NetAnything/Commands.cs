@@ -43,14 +43,19 @@ public static class Commands
         }
 
         WriteIncomparable(output, rules);
-        output.WriteLine($"Commit {Workspace.FolderName}/ by itself before changing the app.");
+        foreach (var response in first.Where(response => response.Status < 500 && Behaviour.IsEntirelyScrubbed(response, rules)))
+        {
+            output.WriteLine($"  not compared: body of {response.StepId} (the scrub rules leave nothing of it)");
+        }
+
+        output.WriteLine($"Commit {Workspace.FolderName}/ by itself, on the base branch, before changing the app.");
         return 0;
     }
 
     /// <summary>Passes only when every recorded step still gets the same answer.</summary>
     public static async Task<int> GateAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment, string? baseBranch)
     {
-        RecordingLock.Verify(workspace, baseBranch);
+        output.WriteLine(RecordingLock.Verify(workspace, baseBranch));
         var recording = workspace.Recording;
         var rules = workspace.ScrubRules;
         var current = await AppRun.ReplayAsync(workspace, appEnvironment);
@@ -86,7 +91,7 @@ public static class Commands
     {
         foreach (var rule in rules.Where(rule => rule.Incomparable))
         {
-            output.WriteLine($"  not compared: body of step '{rule.Step}' ({rule.Why})");
+            output.WriteLine($"  not compared: body of {string.Join(", ", rule.Steps ?? [])} ({rule.Why})");
         }
     }
 }

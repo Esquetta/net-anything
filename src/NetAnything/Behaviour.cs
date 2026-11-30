@@ -15,20 +15,16 @@ public static partial class Behaviour
             return new StepView(response.StepId, [ErrorPrefix + response.Error]);
         }
 
-        string Scrub(string text, string where) => rules
-            .Where(rule => !rule.Incomparable && rule.In.Contains(where) && (rule.Step is null || rule.Step == response.StepId))
-            .Aggregate(text, (current, rule) => Regex.Replace(current, rule.Pattern, rule.Replace));
-
         var lines = new List<string> { $"status: {response.Status}" };
-        lines.AddRange(response.Headers.OrderBy(h => h.Key, StringComparer.Ordinal).Select(h => $"{h.Key}: {Scrub(h.Value, "header")}"));
-        lines.AddRange(response.SetCookies.Select(c => "set-cookie: " + Scrub(c, "cookie")).Order(StringComparer.Ordinal));
+        lines.AddRange(response.Headers.OrderBy(h => h.Key, StringComparer.Ordinal).Select(h => $"{h.Key}: {Scrub(h.Value, "header", response, rules)}"));
+        lines.AddRange(response.SetCookies.Select(c => "set-cookie: " + Scrub(c, "cookie", response, rules)).Order(StringComparer.Ordinal));
 
-        var incomparable = rules.FirstOrDefault(rule => rule.Incomparable && rule.Step == response.StepId);
-        if (response.Status >= 500)
+        var incomparable = rules.FirstOrDefault(rule => rule.Incomparable && AppliesTo(rule, response));
+        // Errors are compared by type; the message and the stack trace are not behaviour.
+        var exceptionType = response.Status >= 500 ? ExceptionType().Match(response.Body ?? "") : Match.Empty;
+        if (exceptionType.Success)
         {
-            // Errors are compared by type; the message and the stack trace are not behaviour.
-            var type = ExceptionType().Match(response.Body ?? "");
-            lines.Add(type.Success ? $"exception-type: {type.Groups[1].Value}" : "exception-type: unknown");
+            lines.Add($"exception-type: {exceptionType.Groups[1].Value}");
         }
         else if (incomparable is not null)
         {
@@ -40,11 +36,16 @@ public static partial class Behaviour
         }
         else
         {
-            lines.AddRange(Scrub(response.Body ?? "", "body").ReplaceLineEndings("\n").Split('\n'));
+            lines.AddRange(Scrub(response.Body ?? "", "body", response, rules).ReplaceLineEndings("\n").Split('\n'));
         }
 
         return new StepView(response.StepId, [.. lines]);
     }
+
+    /// <summary>True when the scrub rules leave nothing of a body to compare, which makes the step incomparable in practice.</summary>
+    public static bool IsEntirelyScrubbed(Response response, IReadOnlyList<ScrubRule> rules) =>
+        !string.IsNullOrWhiteSpace(response.Body)
+        && string.IsNullOrWhiteSpace(Placeholder().Replace(Scrub(response.Body, "body", response, rules), ""));
 
     /// <summary>Returns one entry per step that differs. A step that could not run or is missing always differs.</summary>
     public static IReadOnlyList<StepDiff> Diff(IReadOnlyList<StepView> recorded, IReadOnlyList<StepView> current)
@@ -72,28 +73,27 @@ public static partial class Behaviour
 
     /// <summary>
     /// Finds catalogue rules that explain the differences between two runs of the same unchanged app.
-    /// A rule is proposed only when it removes a difference, or when it guards against noise that
-    /// two runs made seconds apart cannot show (see <see cref="CatalogueRule.AlsoWhen"/>).
+    /// A rule is proposed only for the steps where it removes a difference, or where it guards against
+    /// noise that two runs made seconds apart cannot show (see <see cref="CatalogueRule.AlsoWhen"/>).
     /// </summary>
     public static RuleProposal ProposeRules(IReadOnlyList<Response> first, IReadOnlyList<Response> second, IReadOnlyList<ScrubRule> existing)
     {
         var rules = existing.ToList();
         var proposed = new List<ScrubRule>();
-
-        int Differences() => Views(first, rules).Zip(Views(second, rules), (a, b) => DifferingCharacters(a.Lines, b.Lines)).Sum();
-
         foreach (var candidate in Catalogue)
         {
-            var before = Differences();
-            rules.Add(candidate.Rule);
-            var present = candidate.AlsoWhen is not null && first.Concat(second).Any(response => candidate.AlsoWhen(candidate.Rule, response));
-            if (Differences() < before || present)
+            ScrubRule[] withCandidate = [.. rules, candidate.Rule];
+            var steps = first.Zip(second)
+                .Where(pair =>
+                    Differences(pair.First, pair.Second, withCandidate) < Differences(pair.First, pair.Second, rules)
+                    || (candidate.AlsoWhen is not null && (candidate.AlsoWhen(candidate.Rule, pair.First) || candidate.AlsoWhen(candidate.Rule, pair.Second))))
+                .Select(pair => pair.First.StepId)
+                .ToArray();
+            if (steps.Length > 0)
             {
-                proposed.Add(candidate.Rule);
-            }
-            else
-            {
-                rules.RemoveAt(rules.Count - 1);
+                var rule = candidate.Rule with { Steps = steps };
+                rules.Add(rule);
+                proposed.Add(rule);
             }
         }
 
@@ -104,9 +104,20 @@ public static partial class Behaviour
     public static IReadOnlyList<StepView> Views(IReadOnlyList<Response> responses, IReadOnlyList<ScrubRule> rules) =>
         [.. responses.Select(response => View(response, rules))];
 
+    private static string Scrub(string text, string where, Response response, IReadOnlyList<ScrubRule> rules) => rules
+        .Where(rule => !rule.Incomparable && rule.In.Contains(where) && AppliesTo(rule, response))
+        .Aggregate(text, (current, rule) => Regex.Replace(current, rule.Pattern, rule.Replace));
+
+    // A rule without steps applies everywhere, except an incomparable rule: that one must name its steps.
+    private static bool AppliesTo(ScrubRule rule, Response response) =>
+        rule.Steps is null ? !rule.Incomparable : rule.Steps.Contains(response.StepId);
+
     private static bool Matches(ScrubRule rule, Response response) =>
         (rule.In.Contains("cookie") && response.SetCookies.Any(cookie => Regex.IsMatch(cookie, rule.Pattern)))
         || (rule.In.Contains("body") && response.Body is not null && Regex.IsMatch(response.Body, rule.Pattern));
+
+    private static int Differences(Response first, Response second, IReadOnlyList<ScrubRule> rules) =>
+        DifferingCharacters(View(first, rules).Lines, View(second, rules).Lines);
 
     // How much of two views differs, so that a rule fixing one of two noisy values on a line still counts as progress.
     private static int DifferingCharacters(string[] first, string[] second)
@@ -139,15 +150,19 @@ public static partial class Behaviour
     [GeneratedRegex(@"(?:class=""titleerror"">\s*|^)(?:[\w.]+\.)?(\w+(?:Exception|Error)):", RegexOptions.Multiline)]
     private static partial Regex ExceptionType();
 
-// Two runs seconds apart can render the same clock value; a value within a day of now is still the clock.
+    [GeneratedRegex(@"<[A-Z0-9-]+>")]
+    private static partial Regex Placeholder();
+
+    // Two runs seconds apart can render the same clock value; a value within a day of now is still the clock.
     private static bool ShowsTheClock(ScrubRule rule, Response response) =>
         response.Body is not null && Regex.Matches(response.Body, rule.Pattern).Any(match =>
-            DateTimeOffset.TryParse(System.Net.WebUtility.HtmlDecode(match.Value), CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var value)
+            DateTimeOffset.TryParse(match.Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var value)
             && (DateTimeOffset.Now - value).Duration() < TimeSpan.FromDays(1));
 
     /// <param name="AlsoWhen">Proposes the rule even though the two runs agree, for noise they cannot show.</param>
     private sealed record CatalogueRule(ScrubRule Rule, Func<ScrubRule, Response, bool>? AlsoWhen = null);
 
+    // Clock rules replace the digits only: the time zone suffix and the 12/24-hour form stay comparable.
     private static readonly CatalogueRule[] Catalogue =
     [
         new(new ScrubRule("Anti-forgery token in a form: random per response.", ["body"],
@@ -162,11 +177,13 @@ public static partial class Behaviour
             @"eyJ[\w-]+\.[\w-]+\.[\w-]+", "<JWT>")),
         new(new ScrubRule("ASP.NET Core Identity security stamp: random per user.", ["body"],
             @"(SecurityStamp"",""value"":"")[A-Z2-7]{32}", "${1}<STAMP>")),
-        new(new ScrubRule("GUID generated at run time.", ["body", "cookie"],
+        new(new ScrubRule("GUID generated at run time.", ["body", "cookie", "header"],
             @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "<GUID>")),
         new(new ScrubRule("Date and time rendered from the clock (ISO 8601).", ["body"],
-            @"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?", "<DATETIME>"), ShowsTheClock),
-        new(new ScrubRule("Date and time rendered from the clock (en-US).", ["body"],
-            @"\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2}( [AP]M)?( (&#x2B;|[+-])\d{2}:\d{2})?", "<DATETIME>"), ShowsTheClock),
+            @"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?", "<DATETIME>"), ShowsTheClock),
+        new(new ScrubRule("Date and time rendered from the clock (en-US, 12-hour).", ["body"],
+            @"\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2} [AP]M", "<DATETIME-12H>"), ShowsTheClock),
+        new(new ScrubRule("Date and time rendered from the clock (en-US, 24-hour).", ["body"],
+            @"\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2}(?! [AP]M)", "<DATETIME-24H>"), ShowsTheClock),
     ];
 }

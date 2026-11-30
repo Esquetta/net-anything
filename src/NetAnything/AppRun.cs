@@ -21,11 +21,16 @@ public static partial class AppRun
     {
         var config = workspace.Config;
         var requests = workspace.Requests;
+        RequireNothingListening(config);
         using var process = Start(config, workspace.RepoDirectory, appEnvironment);
         try
         {
             await WaitUntilReadyAsync(process, config);
-            return await SendAllAsync(config, requests);
+            var responses = await SendAllAsync(config, requests);
+            // If our process is gone, something else answered: its answers say nothing about this code.
+            return process.HasExited
+                ? throw new ToolException($"The app exited with code {process.ExitCode} while the requests were running.")
+                : responses;
         }
         finally
         {
@@ -34,6 +39,21 @@ public static partial class AppRun
                 process.Kill(entireProcessTree: true);
                 await process.WaitForExitAsync();
             }
+        }
+    }
+
+    // An app left running on the address would answer instead of the code under test.
+    private static void RequireNothingListening(Config config)
+    {
+        var address = new Uri(config.BaseUrl);
+        try
+        {
+            using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, address.Port);
+            probe.Start();
+        }
+        catch (System.Net.Sockets.SocketException)
+        {
+            throw new ToolException($"Something is already answering on {config.BaseUrl}. Stop it; the tool starts the app itself.");
         }
     }
 
@@ -179,7 +199,7 @@ public static partial class AppRun
 
             return new Response(step.Id, (int)response.StatusCode, kept, cookies, body, hash);
         }
-        catch (Exception error) when (error is HttpRequestException or TaskCanceledException or KeyNotFoundException or UriFormatException)
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException or KeyNotFoundException or UriFormatException or FormatException or ArgumentException or InvalidOperationException)
         {
             return Failed(error is KeyNotFoundException ? error.Message : error.GetType().Name);
         }

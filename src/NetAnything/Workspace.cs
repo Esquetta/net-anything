@@ -46,6 +46,8 @@ public sealed class Workspace(string repoDirectory)
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
         WriteIndented = true,
+        // A misspelt key must be an error: an ignored one could silently switch a rule off.
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         NewLine = "\n",
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault,
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
@@ -55,7 +57,20 @@ public sealed class Workspace(string repoDirectory)
 
     public Config Config => Read<Config>("config.json");
 
-    public RequestStep[] Requests => Read<RequestStep[]>("requests.json");
+    public RequestStep[] Requests
+    {
+        get
+        {
+            var steps = Read<RequestStep[]>("requests.json");
+            if (steps.Length == 0)
+            {
+                throw new ToolException($"{FolderName}/requests.json has no steps; a gate with nothing to compare would always pass.");
+            }
+
+            var duplicate = steps.GroupBy(step => step.Id).FirstOrDefault(group => group.Count() > 1);
+            return duplicate is null ? steps : throw new ToolException($"{FolderName}/requests.json uses the step id '{duplicate.Key}' more than once.");
+        }
+    }
 
     public ScrubRule[] ScrubRules => Exists("scrub.json") ? Read<ScrubRule[]>("scrub.json") : [];
 

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -69,7 +70,7 @@ public static class FixtureApp
 
         app.MapGet("/orders/{id:int}", (int id) => id == 1
             ? Results.Content(
-                $"<p>Order {Guid.NewGuid()}</p><p>Placed {DateTimeOffset.Now:M/d/yyyy h:mm:ss tt zzz}</p><p>Total 34.00</p>",
+                $"<p>Order {Guid.NewGuid()}</p><p>Placed {DateTimeOffset.Now.ToString("M/d/yyyy h:mm:ss tt zzz", CultureInfo.InvariantCulture)}</p><p>Total 34.00</p>",
                 "text/html")
             : Results.Text("No such order.", statusCode: variant == "status" ? 404 : 400));
 

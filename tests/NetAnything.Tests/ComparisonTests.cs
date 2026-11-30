@@ -67,6 +67,45 @@ public class ComparisonTests
     }
 
     [Fact]
+    public void Server_errors_without_a_recognisable_exception_type_are_compared_by_body()
+    {
+        Assert.Single(Diff(Html("boom", 500, "Out of stock"), Html("boom", 500, "Database is down")));
+    }
+
+    [Fact]
+    public void A_proposed_rule_only_applies_to_the_steps_where_the_noise_was_seen()
+    {
+        const string seedId = "11111111-2222-3333-4444-555555555555";
+        Response[] Run(string orderRef) =>
+            [Html("order", 200, $"<p>Order {orderRef}</p>"), Html("product", 200, $"<p>Product {seedId}</p>")];
+        var rules = Behaviour.ProposeRules(
+            Run("3c0b9475-0d5a-44a8-bc82-49f17d026651"), Run("1d6a27d7-b86a-48a0-bc23-ed7eaf782a2e"), []).Rules.ToArray();
+
+        var changedSeedId = Html("product", 200, "<p>Product 99999999-2222-3333-4444-555555555555</p>");
+
+        Assert.Single(Diff(Run("x")[1], changedSeedId, rules));
+    }
+
+    [Fact]
+    public void A_clock_rule_keeps_the_format_around_the_value_comparable()
+    {
+        Response[] Run(string time) => [Html("order", 200, $"<p>Placed {time}</p>")];
+        var rules = Behaviour.ProposeRules(Run("2026-11-30T20:16:22Z"), Run("2026-11-30T20:16:29Z"), []).Rules.ToArray();
+
+        Assert.Empty(Diff(Run("2026-11-30T20:16:22Z")[0], Run("2026-12-01T07:00:00Z")[0], rules));
+        Assert.Single(Diff(Run("2026-11-30T20:16:22Z")[0], Run("2026-11-30T20:16:22+00:00")[0], rules));
+    }
+
+    [Fact]
+    public void A_body_that_scrubbing_leaves_empty_is_flagged()
+    {
+        var rule = new ScrubRule("token", ["body"], "eyJ[\\w.-]+", "<JWT>");
+
+        Assert.True(Behaviour.IsEntirelyScrubbed(Html("token", 200, "eyJabc.def.ghi"), [rule]));
+        Assert.False(Behaviour.IsEntirelyScrubbed(Html("page", 200, "<p>eyJabc.def.ghi</p>"), [rule]));
+    }
+
+    [Fact]
     public void A_step_that_could_not_run_never_matches()
     {
         var failed = new Response("home", 0, new Dictionary<string, string>(), [], null, Error: "HttpRequestException");
@@ -85,7 +124,7 @@ public class ComparisonTests
     [Fact]
     public void An_incomparable_rule_blanks_one_step_body_but_still_compares_status()
     {
-        var rule = new ScrubRule("lists framework internals", ["body"], "", "", Step: "services", Incomparable: true);
+        var rule = new ScrubRule("lists framework internals", ["body"], "", "", Steps: ["services"], Incomparable: true);
 
         Assert.Empty(Diff(Html("services", 200, "605 rows"), Html("services", 200, "640 rows"), rule));
         Assert.Single(Diff(Html("services", 200, "605 rows"), Html("services", 500, "640 rows"), rule));
