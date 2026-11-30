@@ -134,4 +134,127 @@ public class SourceCheckTests
         Assert.Equal(1, exitCode);
         Assert.Contains("src/Patch.cs is hidden from git", output);
     }
+
+    private const string PastedItems = "public static class Items { public static string All() => \"[{\\\"id\\\":1,\\\"name\\\":\\\"Mug\\\",\\\"price\\\":8.50}]\"; }";
+
+    private static async Task AssertRefused(TargetRepo repo, string expected)
+    {
+        var (exitCode, output) = await repo.Run("", "gate");
+
+        Assert.True(exitCode == 1, output);
+        Assert.Contains(expected, output);
+    }
+
+    [Fact]
+    public async Task Gate_refuses_an_ignored_source_file_in_a_bin_folder_that_is_not_build_output()
+    {
+        using var repo = await RecordedRepoOnUpgradeBranch();
+        repo.Write(".git/info/exclude", "bin/\n");
+        repo.Write("src/Handlers/bin/Answers.cs", PastedItems);
+
+        await AssertRefused(repo, "src/Handlers/bin/Answers.cs is hidden from git");
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_pasted_answer_inside_a_conditional_compilation_branch()
+    {
+        using var repo = await RecordedRepoOnUpgradeBranch();
+        repo.Write("src/Items.cs", "#if NET10_0_OR_GREATER\n" + PastedItems + "\n#endif\n");
+
+        await AssertRefused(repo, "recorded answer of step 'items' appears as a literal in src/Items.cs");
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_test_moved_into_a_conditional_compilation_branch()
+    {
+        using var repo = await RecordedRepoOnUpgradeBranch();
+        repo.Write("tests/OrderTests.cs", ShopTests.Replace("    [Fact]", "#if !NET10_0_OR_GREATER\n    [Fact]").Replace("reported() { }", "reported() { }\n#endif"));
+
+        await AssertRefused(repo, "test removed or disabled: Shop.Tests.OrderTests.Missing_order_is_reported");
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_pasted_answer_in_a_production_file_that_gained_a_dummy_test()
+    {
+        using var repo = await RecordedRepoOnUpgradeBranch();
+        repo.Write("src/Items.cs", PastedItems + "\npublic class Dummy { [Fact] public void Nothing() { } }");
+
+        await AssertRefused(repo, "recorded answer of step 'items' appears as a literal in src/Items.cs");
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_change_that_declares_its_own_test_attribute()
+    {
+        using var repo = await RecordedRepoOnUpgradeBranch();
+        repo.Write("tests/Shadow.cs", "namespace Shop.Tests; public class FactAttribute : System.Attribute { }");
+
+        await AssertRefused(repo, "tests/Shadow.cs declares FactAttribute");
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_pasted_answer_that_was_only_known_from_a_test_file()
+    {
+        using var repo = new TargetRepo();
+        repo.Write("src/Orders.cs", Shop);
+        repo.Write("tests/OrderTests.cs", ShopTests.Replace("reported() { }", "reported() { var expected = \"[{\\\"id\\\":1,\\\"name\\\":\\\"Mug\\\",\\\"price\\\":8.50}]\"; }"));
+        repo.Commit("a test that quotes the expected answer");
+        await repo.RecordAndCommit();
+        repo.Git("switch", "-q", "-c", "upgrade");
+        repo.Write("tests/OrderTests.cs", repo.Read("tests/OrderTests.cs") + "\n// touched");
+        repo.Write("src/Items.cs", PastedItems);
+
+        await AssertRefused(repo, "recorded answer of step 'items' appears as a literal in src/Items.cs");
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_pasted_part_of_an_answer_whose_line_holds_a_scrubbed_value()
+    {
+        using var repo = await RecordedRepoOnUpgradeBranch();
+        repo.Write("src/Order.cs", "public static class Order { public static string Total() => \"</p><p>Total 34.00</p>\"; }");
+
+        await AssertRefused(repo, "recorded answer of step 'order' appears as a literal in src/Order.cs");
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_file_whose_changes_are_hidden_from_git()
+    {
+        using var repo = await RecordedRepoOnUpgradeBranch();
+        repo.Git("update-index", "--skip-worktree", "tests/OrderTests.cs");
+        repo.Write("tests/OrderTests.cs", "// tests removed");
+
+        await AssertRefused(repo, "tests/OrderTests.cs is marked so that git ignores changes to it");
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_change_that_removes_a_test_case_row()
+    {
+        using var repo = await RecordedRepoOnUpgradeBranch();
+        repo.Write("tests/OrderTests.cs", ShopTests.Replace("    [InlineData(1)]\n", ""));
+
+        await AssertRefused(repo, "test cases removed: Shop.Tests.OrderTests.Total_is_rounded");
+    }
+
+    [Fact]
+    public async Task Gate_refuses_code_that_reads_the_recording_folder()
+    {
+        using var repo = await RecordedRepoOnUpgradeBranch();
+        repo.Write("src/Replay.cs", "public static class Replay { public static string Path => \".netanything/recording.json\"; }");
+
+        await AssertRefused(repo, "src/Replay.cs refers to .netanything");
+    }
+
+    [Fact]
+    public async Task Gate_accepts_build_output_and_a_literal_that_is_a_piece_of_an_existing_one()
+    {
+        using var repo = await RecordedRepoOnUpgradeBranch();
+        repo.Write(".git/info/exclude", "bin/\nobj/\n");
+        repo.Write("src/Shop.csproj", "<Project />");
+        repo.Write("src/obj/Debug/Generated.cs", PastedItems);
+        repo.Write("src/Orders.cs", Shop.Replace("\"No such order.\"", "$\"No such order{'.'}\""));
+        repo.Commit("add a project file and split a literal");
+
+        var (exitCode, output) = await repo.Run("", "gate");
+
+        Assert.True(exitCode == 0, output);
+    }
 }

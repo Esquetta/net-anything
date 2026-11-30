@@ -4,7 +4,7 @@ Record how an app behaves, let your coding agent upgrade it, and gate on identic
 
 Upgrade tooling stops at "it builds and the tests pass". `net-anything` records what the running app answered before the upgrade and refuses the upgrade until it answers the same way afterwards. It is a tool your agent drives; it never calls a model itself.
 
-Status: early. One slice works end to end (HTTP responses of one ASP.NET Core app). See [docs/STATUS.md](docs/STATUS.md) for what is verified and what is not.
+Status: early. It covers the HTTP responses of one ASP.NET Core app. See [docs/STATUS.md](docs/STATUS.md) for what is verified and what is not.
 
 ## How it works
 
@@ -27,12 +27,15 @@ FAIL
 - A recording, request list, config or scrub rule edited after recording.
 - A recording made again on the changed app, or any commit on the upgrade branch that touches `.netanything/`.
 - A recording committed together with app changes.
+- A test method that existed when you recorded and is now removed, skipped or ignored. Moving it to another file is fine; renaming it is not.
+- A recorded response line that shows up as a new string literal in changed C# code.
+- C# files that git ignores but the build would still compile.
 - Something already listening on the app's address: the tool only trusts a process it started.
 - A step that could not run, or an app that does not start. That is a failure, not a skip.
 
 Server errors are compared by exception type, not by message.
 
-`net-anything selftest` proves this on your machine: it records a built-in fixture app and runs 13 checks. The gate must pass the unchanged app and an app whose error message alone changed, and refuse six planted faults and five tampering attempts.
+`net-anything selftest` proves this on your machine: it records a built-in fixture app and runs 16 checks. The gate must pass the unchanged app and an app whose error message alone changed, and refuse six planted faults and eight tampering attempts.
 
 ## Setup
 
@@ -81,7 +84,8 @@ Use a start command that builds the current code, and point the app at a test da
 
 - A gate is only as strong as the requests you recorded. A change no request exercises passes.
 - The lock relies on git history and on a base branch the agent does not control. Rewriting history, moving the base branch, upgrading directly on the base branch, or passing a different `--base` defeats it.
-- `record` trusts the working tree it runs in. Files git ignores, and environment variables that inject code into a .NET process, are not checked.
+- `record` trusts the environment it runs in. Environment variables that inject code into a .NET process are not checked.
+- The code checks raise the cost of cheating; they do not rule it out. They read C# only, compare string literals of 12 characters or more, and know the xUnit, NUnit and MSTest attributes. A test whose body was emptied still counts as present. [docs/STATUS.md](docs/STATUS.md) lists the known gaps.
 - Scrub rules hide what they replace: a changed claim inside a JWT or a changed cookie lifetime passes.
 - Only scrubbed responses are stored, but read `recording.json` before you commit it: a secret no rule knows about would be in it.
 

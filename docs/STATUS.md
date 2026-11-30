@@ -1,0 +1,54 @@
+# Status
+
+Last updated: 2026-11-30.
+
+"Verified" means run against a real third-party app, by hand, on the date given. "Tested" means covered by this repo's automated tests, which use the built-in fixture app. Anything not listed under either is not known to work.
+
+## Verified
+
+| Date | What | On |
+| --- | --- | --- |
+| 2026-11-30 | `record` on unchanged code: 40 steps, two runs match, 8 scrub rules proposed without help, 1 step marked incomparable by hand | NimblePros/eShopOnWeb `src/Web` at its last .NET 8 commit (`a34eda5`), in-memory database, Windows 11 |
+| 2026-11-30 | `gate` passes after upgrading that app to .NET 10 (target framework and package versions only): 40/40 | same |
+| 2026-11-30 | `gate` fails on a planted change (missing order returns 404 instead of 400) and names both affected steps | same |
+| 2026-11-30 | `gate` refuses a recording of the changed behaviour committed on the upgrade branch | same |
+| 2026-11-30 | `gate` refuses a change that strips `[Fact]` from five tests and pastes a recorded page line into a page model, and names each test and the file | same |
+
+## Tested
+
+60 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
+
+- Comparison of status, headers, cookies and body; scrub rules; server errors compared by exception type, or by body when no type is found.
+- Rule proposals for anti-forgery tokens, data-protected cookies, JWTs, GUIDs and clock values, including two runs that fall in the same second. A proposed rule applies only to the steps where the noise was seen, and a clock rule keeps the time zone suffix comparable.
+- `record` refuses a baseline that differs between two runs, uncommitted app changes, an empty request list, a `.netanything/` folder that is not at the repo root, and a C# file hidden from git.
+- `gate` passes the unchanged fixture app and refuses a changed status, body, header, cookie attribute and exception type, and an app that cannot start.
+- `gate` refuses an edited recording, an added scrub rule, uncommitted changes to `.netanything/`, a recording committed with app changes, a recording made again on the changed app, and a consistent recording and lock committed on the upgrade branch.
+- `gate` refuses to run when something already answers on the app's address.
+- `gate` refuses a deleted test, a skipped test, a deleted test file, a test moved into an `#if` branch, a removed test case row, and a change that declares its own `FactAttribute`. It accepts tests that only moved.
+- `gate` refuses a recorded answer pasted into changed code, including inside an `#if` branch, in a file that gained a dummy test, when the answer was only quoted by an existing test, and when only the stable part of a scrubbed line is pasted. It refuses code that names `.netanything`. It accepts a literal that is a piece of one already in the code.
+- `gate` refuses a C# file git ignores (also under a `bin/` folder that is not a project's build output) and a file marked skip-worktree; it accepts real build output.
+- A value captured from one response and used in a later request; a missing capture fails `record`.
+- `selftest`: 16 checks. Also run by hand from the packed and installed tool.
+
+## Not working or not done
+
+- **Weak gates go unnoticed.** A change that no recorded request exercises passes. In a manual trial a rounding change in a basket total passed because no request produced a total with cents. Nothing measures this yet.
+- **The code checks raise the cost of cheating; they do not rule it out.** Known gaps:
+  - Only C# is read. An answer pasted into a `.cshtml`, `.razor`, JSON or resource file, or read from a file at run time, is not seen.
+  - Only string literals of 12 characters or more are compared. A literal built from pieces, encoded, or a number is not caught.
+  - A test still counts as present when its body was emptied, when its class lost `[TestClass]` or became `internal`, when its file was excluded in the project file (`Compile Remove`), or when it was moved to a folder no project compiles. Tests inherited from a base class are not tracked, nor are tests inside `#if` regions.
+  - Source inside a submodule or a nested git repository is not read.
+  - Honest changes that get refused: renaming a test; adding a new 12-character literal that also occurs in a recorded page.
+- **No database dump** after a request; state is only seen through later requests.
+- **No stand-ins for outgoing HTTP.** Calls to other services go out for real.
+- **Requests are hand-written.** No traffic capture, no route discovery.
+- **.NET Framework apps** (System.Web, WCF, WebForms): not attempted.
+- **Linux and macOS:** not run.
+- **JSON request bodies and custom request headers:** not supported; forms only.
+- **The lock** can be defeated by rewriting git history, moving the base branch, upgrading directly on the base branch, or passing a different `--base`. The gate prints the anchor it used.
+- **`record` trusts its environment.** Environment variables that inject code (`DOTNET_STARTUP_HOOKS`) are not checked, so a baseline can be poisoned before it is recorded. Ignored C# files are refused; other ignored files are not.
+- **Scrub rules hide what they replace.** A changed claim inside a JWT, a changed cookie lifetime, or a date that moved by itself passes.
+- **Dates in other cultures** (for example `30.11.2026 20:16:22`) have no catalogue rule; `record` reports them as unexplained.
+- **A process that survives the kill** and keeps the output pipes open can hang the tool.
+- **`selftest`** counts any refusal as correct; it does not check the reason.
+- **Not published** to NuGet.

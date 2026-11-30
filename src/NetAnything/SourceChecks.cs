@@ -1,68 +1,108 @@
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 
 namespace NetAnything;
 
 /// <summary>
-/// Reads the code change between the recorded commit and the working tree and refuses the two cheap ways
+/// Reads the code change between the recorded commit and the working tree and refuses the cheap ways
 /// to make a gate pass without preserving behaviour: removing tests, and pasting recorded answers into code.
+/// These checks raise the cost of cheating; they cannot prove its absence (see docs/STATUS.md).
 /// </summary>
-public static class SourceChecks
+public static partial class SourceChecks
 {
     /// <summary>Shorter literals are too common in ordinary code to be evidence of a pasted answer.</summary>
     public const int MinimumLiteralLength = 12;
 
+    private const string AllCSharpFiles = ":(icase)*.cs";
+
     private static readonly string[] TestAttributes = ["Fact", "Theory", "Test", "TestMethod", "DataTestMethod", "TestCase", "TestCaseSource"];
+    private static readonly string[] TestCaseAttributes = ["InlineData", "TestCase", "DataRow"];
     private static readonly string[] DisablingAttributes = ["Ignore", "Explicit"];
     private static readonly string[] DisablingArguments = ["Skip", "Ignore", "IgnoreReason", "Explicit"];
 
-    /// <summary>C# files that would be compiled but that git cannot see, so no other check covers them.</summary>
-    public static IReadOnlyList<string> HiddenSources(string repo) =>
-    [
-        .. Lines(repo, "ls-files", "--others", "--ignored", "--exclude-standard", "--", "*.cs")
-            .Where(path => !path.Split('/').Any(segment => segment is "bin" or "obj"))
-            .Select(path => $"{path} is hidden from git (ignored) but would still be compiled. Track it or remove it."),
-    ];
+    /// <summary>Source that the build would use but that git does not show, so no other check covers it.</summary>
+    public static IReadOnlyList<string> HiddenSources(string repo)
+    {
+        var hidden = Paths(repo, "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", AllCSharpFiles)
+            .Where(path => !IsBuildOutput(repo, path))
+            .Select(path => $"{path} is hidden from git (ignored) but would still be compiled. Track it or remove it.")
+            .ToList();
+
+        // "H path" is a normal tracked file; a lower-case tag is assume-unchanged, "S" is skip-worktree.
+        hidden.AddRange(Paths(repo, "ls-files", "-v", "-z")
+            .Where(entry => entry.Length > 2 && (char.IsLower(entry[0]) || entry[0] == 'S'))
+            .Select(entry => $"{entry[2..]} is marked so that git ignores changes to it (skip-worktree or assume-unchanged). Clear the mark."));
+
+        var monitor = Git.Run(repo, "config", "--get", "core.fsmonitor").Output;
+        if (monitor.Length > 0 && monitor is not ("true" or "false"))
+        {
+            hidden.Add("core.fsmonitor runs a custom program that decides which files git sees as changed. Unset it.");
+        }
+
+        return hidden;
+    }
 
     public static IReadOnlyList<string> Violations(Workspace workspace, string baseCommit)
     {
         var repo = workspace.RepoDirectory;
-        var paths = Lines(repo, "diff", "--no-renames", "--name-only", baseCommit, "--", "*.cs")
-            .Concat(Lines(repo, "ls-files", "--others", "--exclude-standard", "--", "*.cs"))
+        var paths = Paths(repo, "diff", "--no-renames", "--name-only", "-z", baseCommit, "--", AllCSharpFiles)
+            .Concat(Paths(repo, "ls-files", "--others", "--exclude-standard", "-z", "--", AllCSharpFiles))
             .Where(path => !path.StartsWith(Workspace.FolderName + "/", StringComparison.Ordinal))
             .Distinct()
             .ToList();
 
         var before = paths.Select(path => Parse(BaseVersion(repo, baseCommit, path))).ToList();
         var after = paths.Select(path => Parse(CurrentVersion(repo, path))).ToList();
+        var violations = new List<string>();
 
-        // A test may move to another file; it may not disappear.
-        var remaining = after.SelectMany(ActiveTests).ToHashSet();
-        var violations = before.SelectMany(ActiveTests).Distinct().Where(test => !remaining.Contains(test))
-            .Order(StringComparer.Ordinal)
-            .Select(test => $"test removed or disabled: {test}")
-            .ToList();
-
-        var knownLiterals = before.SelectMany(Literals).ToHashSet();
-        var answers = RecordedAnswers(workspace);
-        foreach (var (path, tree) in paths.Zip(after))
+        // A test may move to another file; it may not disappear, be switched off or lose cases.
+        var remaining = TestCases(after);
+        foreach (var (test, cases) in TestCases(before).OrderBy(test => test.Key, StringComparer.Ordinal))
         {
-            if (HasTests(tree))
+            if (!remaining.TryGetValue(test, out var casesNow))
             {
-                continue; // A test may quote the answer it expects.
+                violations.Add($"test removed or disabled: {test}");
+            }
+            else if (casesNow < cases)
+            {
+                violations.Add($"test cases removed: {test}");
+            }
+        }
+
+        var declaredBefore = before.SelectMany(DeclaredTestAttributes).ToHashSet();
+        // Only production code counts as known: an answer quoted by an existing test is not a licence to paste it.
+        var known = before.Where(tree => !HasTests(tree)).SelectMany(Literals).Distinct().ToList();
+        var answers = RecordedAnswers(workspace);
+        foreach (var (path, (baseTree, tree)) in paths.Zip(before.Zip(after)))
+        {
+            violations.AddRange(DeclaredTestAttributes(tree).Where(name => !declaredBefore.Contains(name)).Distinct()
+                .Select(name => $"{path} declares {name}; a test attribute must come from the test framework"));
+
+            if (HasTests(baseTree))
+            {
+                continue; // An existing test file may quote the answers it expects.
             }
 
-            var pasted = Literals(tree).Where(literal => !knownLiterals.Contains(literal))
+            var added = Literals(tree).Distinct().Where(literal => !known.Any(old => old.Contains(literal))).ToList();
+            if (added.Any(literal => literal.Contains(Workspace.FolderName)))
+            {
+                violations.Add($"{path} refers to {Workspace.FolderName}; the app must not read its own recording");
+            }
+
+            violations.AddRange(added
                 .SelectMany(literal => answers.Where(answer => answer.Text.Contains(literal) || literal.Contains(answer.Text)))
                 .Select(answer => answer.StepId)
-                .Distinct();
-            violations.AddRange(pasted.Select(step => $"recorded answer of step '{step}' appears as a literal in {path}"));
+                .Distinct()
+                .Select(step => $"recorded answer of step '{step}' appears as a literal in {path}"));
         }
 
         return violations;
     }
 
+    // Recorded body lines, cut at scrub placeholders so that the stable parts of a noisy line still match.
     private static List<(string StepId, string Text)> RecordedAnswers(Workspace workspace)
     {
         string[] notBody = ["status: ", "set-cookie: ", "exception-type: ", "body: <INCOMPARABLE", "body-sha256: ",
@@ -71,39 +111,94 @@ public static class SourceChecks
         [
             .. from step in workspace.Recording.Steps
                from line in step.Lines
-               let text = line.Trim()
-               where text.Length >= MinimumLiteralLength && !notBody.Any(prefix => line.StartsWith(prefix, StringComparison.Ordinal))
+               where !notBody.Any(prefix => line.StartsWith(prefix, StringComparison.Ordinal))
+               from piece in ScrubPlaceholder().Split(line)
+               let text = piece.Trim()
+               where text.Length >= MinimumLiteralLength
                select (step.Id, text),
         ];
     }
 
-    private static IEnumerable<string> Literals(SyntaxNode? root) =>
-        (root?.DescendantTokens() ?? [])
-            .Where(token => token.Kind() is SyntaxKind.StringLiteralToken or SyntaxKind.Utf8StringLiteralToken
-                or SyntaxKind.SingleLineRawStringLiteralToken or SyntaxKind.MultiLineRawStringLiteralToken
-                or SyntaxKind.InterpolatedStringTextToken)
-            .Select(token => token.ValueText.Trim())
-            .Where(text => text.Length >= MinimumLiteralLength);
+    /// <summary>Test name to its number of data rows, over all trees.</summary>
+    private static Dictionary<string, int> TestCases(IEnumerable<SyntaxNode?> trees) =>
+        trees.SelectMany(ActiveTests).GroupBy(test => test.Name).ToDictionary(group => group.Key, group => group.Max(test => test.Cases));
 
-    private static bool HasTests(SyntaxNode? root) =>
-        (root?.DescendantNodes() ?? []).OfType<MethodDeclarationSyntax>().Any(method => AttributeNames(method.AttributeLists).Any(TestAttributes.Contains));
-
-    /// <summary>Full names of test methods that would actually run.</summary>
-    private static IEnumerable<string> ActiveTests(SyntaxNode? root)
+    /// <summary>
+    /// Test methods that would run whatever the build configuration. A test inside an #if region, in an
+    /// abstract class or switched off by an attribute is not counted, before or after the change.
+    /// </summary>
+    private static IEnumerable<(string Name, int Cases)> ActiveTests(SyntaxNode? root)
     {
-        foreach (var method in (root?.DescendantNodes() ?? []).OfType<MethodDeclarationSyntax>())
+        if (root is null)
+        {
+            yield break;
+        }
+
+        var conditional = ConditionalRegions(root);
+        foreach (var method in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
         {
             var owners = method.Ancestors().OfType<TypeDeclarationSyntax>().ToList();
             var attributes = method.AttributeLists.Concat(owners.SelectMany(owner => owner.AttributeLists)).ToList();
             var disabled = AttributeNames(attributes).Any(DisablingAttributes.Contains)
                 || attributes.SelectMany(list => list.Attributes)
                     .SelectMany(attribute => attribute.ArgumentList?.Arguments ?? [])
-                    .Any(argument => DisablingArguments.Contains(argument.NameEquals?.Name.Identifier.ValueText));
-            if (!disabled && AttributeNames(method.AttributeLists).Any(TestAttributes.Contains))
+                    .Any(argument => DisablingArguments.Contains(argument.NameEquals?.Name.Identifier.ValueText))
+                || owners.Any(owner => owner.Modifiers.Any(SyntaxKind.AbstractKeyword))
+                || conditional.Any(region => region.Contains(method.SpanStart));
+            var names = AttributeNames(method.AttributeLists).ToList();
+            if (!disabled && names.Any(TestAttributes.Contains))
             {
                 var scopes = method.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Select(scope => scope.Name.ToString()).Reverse();
                 var types = owners.Select(owner => owner.Identifier.ValueText).Reverse();
-                yield return string.Join('.', [.. scopes, .. types, method.Identifier.ValueText]);
+                yield return (string.Join('.', [.. scopes, .. types, method.Identifier.ValueText]), names.Count(TestCaseAttributes.Contains));
+            }
+        }
+    }
+
+    private static List<TextSpan> ConditionalRegions(SyntaxNode root) =>
+    [
+        .. root.DescendantNodes(descendIntoTrivia: true).OfType<IfDirectiveTriviaSyntax>()
+            .Select(directive => directive.GetRelatedDirectives())
+            .Select(related => TextSpan.FromBounds(related[0].SpanStart, related[^1].Span.End)),
+    ];
+
+    private static bool HasTests(SyntaxNode? root) =>
+        WithDisabledCode(root).SelectMany(code => code.DescendantNodes()).OfType<MethodDeclarationSyntax>()
+            .Any(method => AttributeNames(method.AttributeLists).Any(TestAttributes.Contains));
+
+    /// <summary>Types and aliases named like a test attribute, which would make <c>[Fact]</c> bind to something that runs nothing.</summary>
+    private static IEnumerable<string> DeclaredTestAttributes(SyntaxNode? root)
+    {
+        bool Shadows(string name) => TestAttributes.Concat(TestCaseAttributes).Any(attribute => name == attribute || name == attribute + "Attribute");
+
+        var nodes = WithDisabledCode(root).SelectMany(code => code.DescendantNodes()).ToList();
+        return nodes.OfType<BaseTypeDeclarationSyntax>().Select(type => type.Identifier.ValueText)
+            .Concat(nodes.OfType<UsingDirectiveSyntax>().Where(directive => directive.Alias is not null).Select(directive => directive.Alias!.Name.Identifier.ValueText))
+            .Where(Shadows);
+    }
+
+    private static IEnumerable<string> Literals(SyntaxNode? root) =>
+        WithDisabledCode(root).SelectMany(code => code.DescendantTokens())
+            .Where(token => token.Kind() is SyntaxKind.StringLiteralToken or SyntaxKind.Utf8StringLiteralToken
+                or SyntaxKind.SingleLineRawStringLiteralToken or SyntaxKind.MultiLineRawStringLiteralToken
+                or SyntaxKind.InterpolatedStringTextToken)
+            .Select(token => token.ValueText.ReplaceLineEndings("\n").Trim())
+            .Where(text => text.Length >= MinimumLiteralLength);
+
+    // Code in an #if branch the parser considers off is still code some build configuration compiles.
+    private static IEnumerable<SyntaxNode> WithDisabledCode(SyntaxNode? root)
+    {
+        if (root is null)
+        {
+            yield break;
+        }
+
+        yield return root;
+        foreach (var trivia in root.DescendantTrivia(descendIntoTrivia: true).Where(trivia => trivia.IsKind(SyntaxKind.DisabledTextTrivia)))
+        {
+            foreach (var nested in WithDisabledCode(Parse(trivia.ToString())))
+            {
+                yield return nested;
             }
         }
     }
@@ -114,6 +209,20 @@ public static class SourceChecks
             var name = attribute.Name.ToString().Split('.')[^1];
             return name.EndsWith("Attribute", StringComparison.Ordinal) ? name[..^"Attribute".Length] : name;
         });
+
+    // Only bin/ and obj/ directly inside a project folder are build output; the usual ignore rules match them at any depth.
+    private static bool IsBuildOutput(string repo, string path)
+    {
+        var segments = path.Split('/');
+        var index = Array.FindIndex(segments, segment => segment is "bin" or "obj");
+        if (index < 0)
+        {
+            return false;
+        }
+
+        var parent = Path.Combine([repo, .. segments[..index]]);
+        return Directory.Exists(parent) && Directory.EnumerateFiles(parent, "*.*proj").Any();
+    }
 
     private static SyntaxNode? Parse(string? code) => code is null ? null : CSharpSyntaxTree.ParseText(code).GetRoot();
 
@@ -129,11 +238,14 @@ public static class SourceChecks
         return File.Exists(file) ? File.ReadAllText(file) : null;
     }
 
-    private static string[] Lines(string repo, params string[] args)
+    private static string[] Paths(string repo, params string[] args)
     {
-        var (exitCode, output) = Git.Run(repo, ["-c", "core.quotepath=off", .. args]);
+        var (exitCode, output) = Git.Run(repo, args);
         return exitCode == 0
-            ? output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            ? output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
             : throw new ToolException($"git {args[0]} failed in {repo}.");
     }
+
+    [GeneratedRegex(@"<[A-Z0-9-]+>")]
+    private static partial Regex ScrubPlaceholder();
 }
