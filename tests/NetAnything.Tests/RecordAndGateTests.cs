@@ -14,6 +14,35 @@ public class RecordAndGateTests
         Assert.Contains("8/8 steps match", output);
     }
 
+    [Fact]
+    public async Task A_value_captured_from_one_response_is_used_in_a_later_request()
+    {
+        using var repo = new TargetRepo();
+        repo.Write(".netanything/requests.json", """
+            [
+              { "id": "items", "method": "GET", "path": "/items", "capture": { "itemId": "\"id\":(\\d+)" } },
+              { "id": "order", "method": "GET", "path": "/orders/{{itemId}}" }
+            ]
+            """);
+        repo.Commit("use a captured id");
+        await repo.RecordAndCommit();
+
+        Assert.Contains("Total 34.00", repo.Read(".netanything/recording.json"));
+    }
+
+    [Fact]
+    public async Task Record_fails_when_a_step_needs_a_value_that_was_never_captured()
+    {
+        using var repo = new TargetRepo();
+        repo.Write(".netanything/requests.json", """[ { "id": "order", "method": "GET", "path": "/orders/{{itemId}}" } ]""");
+        repo.Commit("use a value nobody captured");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("order: 'itemId' was not captured by an earlier step", output);
+    }
+
     [Theory]
     [InlineData("status", "order-missing", "+status: 404")]
     [InlineData("body", "items", "9.50")]
