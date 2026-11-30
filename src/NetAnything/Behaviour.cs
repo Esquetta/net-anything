@@ -15,9 +15,12 @@ public static partial class Behaviour
             return new StepView(response.StepId, [ErrorPrefix + response.Error]);
         }
 
-        var lines = new List<string> { $"status: {response.Status}" };
+        // The starting data is not a response; it has no status of its own.
+        List<string> lines = response.StepId == Response.StartStep ? [] : [$"status: {response.Status}"];
         lines.AddRange(response.Headers.OrderBy(h => h.Key, StringComparer.Ordinal).Select(h => $"{h.Key}: {Scrub(h.Value, "header", response, rules)}"));
         lines.AddRange(response.SetCookies.Select(c => "set-cookie: " + Scrub(c, "cookie", response, rules)).Order(StringComparer.Ordinal));
+
+        lines.AddRange((response.Database ?? []).Select(change => "database: " + Scrub(change, "database", response, rules)).Order(StringComparer.Ordinal));
 
         var incomparable = rules.FirstOrDefault(rule => rule.Incomparable && AppliesTo(rule, response));
         // Errors are compared by type; the message and the stack trace are not behaviour.
@@ -34,7 +37,7 @@ public static partial class Behaviour
         {
             lines.Add($"body-sha256: {response.BodySha256}");
         }
-        else
+        else if (response.StepId != Response.StartStep)
         {
             lines.AddRange(Scrub(response.Body ?? "", "body", response, rules).ReplaceLineEndings("\n").Split('\n'));
         }
@@ -114,7 +117,11 @@ public static partial class Behaviour
 
     private static bool Matches(ScrubRule rule, Response response) =>
         (rule.In.Contains("cookie") && response.SetCookies.Any(cookie => Regex.IsMatch(cookie, rule.Pattern)))
-        || (rule.In.Contains("body") && response.Body is not null && Regex.IsMatch(response.Body, rule.Pattern));
+        || Texts(rule, response).Any(text => Regex.IsMatch(text, rule.Pattern));
+
+    private static IEnumerable<string> Texts(ScrubRule rule, Response response) =>
+        (rule.In.Contains("body") && response.Body is not null ? [response.Body] : Array.Empty<string>())
+        .Concat(rule.In.Contains("database") ? response.Database ?? [] : []);
 
     private static int Differences(Response first, Response second, IReadOnlyList<ScrubRule> rules) =>
         DifferingCharacters(View(first, rules).Lines, View(second, rules).Lines);
@@ -155,7 +162,7 @@ public static partial class Behaviour
 
     // Two runs seconds apart can render the same clock value; a value within a day of now is still the clock.
     private static bool ShowsTheClock(ScrubRule rule, Response response) =>
-        response.Body is not null && Regex.Matches(response.Body, rule.Pattern).Any(match =>
+        Texts(rule, response).SelectMany(text => Regex.Matches(text, rule.Pattern)).Any(match =>
             DateTimeOffset.TryParse(match.Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var value)
             && (DateTimeOffset.Now - value).Duration() < TimeSpan.FromDays(1));
 
@@ -177,9 +184,13 @@ public static partial class Behaviour
             @"eyJ[\w-]+\.[\w-]+\.[\w-]+", "<JWT>")),
         new(new ScrubRule("ASP.NET Core Identity security stamp: random per user.", ["body"],
             @"(SecurityStamp"",""value"":"")[A-Z2-7]{32}", "${1}<STAMP>")),
-        new(new ScrubRule("GUID generated at run time.", ["body", "cookie", "header"],
+        new(new ScrubRule("ASP.NET Core Identity password hash: salted, so different on every seeding.", ["database"],
+            @"AQAAAA[A-Za-z0-9+/=]{20,}", "<PASSWORD-HASH>")),
+        new(new ScrubRule("ASP.NET Core Identity security stamp stored for a user: random per user.", ["database"],
+            @"(SecurityStamp=)[A-Z2-7]{32}", "${1}<STAMP>")),
+        new(new ScrubRule("GUID generated at run time.", ["body", "cookie", "header", "database"],
             @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "<GUID>")),
-        new(new ScrubRule("Date and time rendered from the clock (ISO 8601).", ["body"],
+        new(new ScrubRule("Date and time rendered from the clock (ISO 8601).", ["body", "database"],
             @"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?", "<DATETIME>"), ShowsTheClock),
         new(new ScrubRule("Date and time rendered from the clock (en-US, 12-hour).", ["body"],
             @"\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2} [AP]M", "<DATETIME-12H>"), ShowsTheClock),

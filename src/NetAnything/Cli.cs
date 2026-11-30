@@ -21,6 +21,8 @@ public static class Cli
             {
                 case "fixture" when args.Length == 2:
                     return await FixtureApp.RunAsync(args[1]);
+                case "fixture-reset":
+                    return FixtureApp.ResetDatabase(args);
                 case "record" when args.Length == 1:
                     return await Commands.RecordAsync(workspace, output, appEnvironment);
                 case "gate" when args.Length == 1:

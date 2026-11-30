@@ -38,12 +38,22 @@ public sealed class TargetRepo : IDisposable
         throw new InvalidOperationException("The stray fixture app did not start.");
     }
 
-    public TargetRepo()
+    private readonly string? _databaseFile;
+
+    public TargetRepo(bool withDatabase = false)
     {
         var toolDll = ToolDll;
+        _databaseFile = withDatabase ? Path + "-fixture.db" : null;
+        var database = withDatabase
+            ? $$"""
+              "databases": [ { "name": "shop", "provider": "sqlite", "connectionStringVariable": "FIXTURE_DB" } ],
+              "resetDatabase": { "command": "dotnet", "args": ["{{toolDll}}", "fixture-reset", "{{_databaseFile.Replace("\\", "/")}}"] },
+            """
+            : "";
         Write(".netanything/config.json", $$"""
             {
               "start": { "command": "dotnet", "args": ["{{toolDll}}", "fixture", "{baseUrl}"] },
+              {{database}}
               "baseUrl": "{{BaseUrl}}",
               "readyTimeoutSeconds": 30
             }
@@ -60,6 +70,11 @@ public sealed class TargetRepo : IDisposable
               { "id": "boom", "method": "GET", "path": "/boom" }
             ]
             """);
+        if (withDatabase)
+        {
+            Write(".netanything/requests.json", Read(".netanything/requests.json").Replace("{ \"id\": \"boom\"", "{ \"id\": \"place-order\", \"method\": \"POST\", \"path\": \"/orders\" },\n  { \"id\": \"read-order\", \"method\": \"GET\", \"path\": \"/orders/1\" },\n  { \"id\": \"boom\""));
+        }
+
         Write("app.txt", "original");
         Git("init", "-q", "-b", "main");
         Commit("original app");
@@ -69,7 +84,13 @@ public sealed class TargetRepo : IDisposable
     public async Task<(int ExitCode, string Output)> Run(string variant, params string[] args)
     {
         var output = new StringWriter();
-        var exitCode = await Cli.RunAsync(args, output, Path, new Dictionary<string, string> { ["NETANYTHING_FIXTURE_VARIANT"] = variant });
+        var environment = new Dictionary<string, string> { ["NETANYTHING_FIXTURE_VARIANT"] = variant };
+        if (_databaseFile is not null)
+        {
+            environment["FIXTURE_DB"] = $"Data Source={_databaseFile}";
+        }
+
+        var exitCode = await Cli.RunAsync(args, output, Path, environment);
         return (exitCode, output.ToString());
     }
 
@@ -116,6 +137,10 @@ public sealed class TargetRepo : IDisposable
             }
 
             Directory.Delete(Path, recursive: true);
+            if (_databaseFile is not null)
+            {
+                File.Delete(_databaseFile);
+            }
         }
         catch (IOException)
         {

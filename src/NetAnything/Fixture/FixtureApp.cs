@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -18,7 +19,8 @@ public static class FixtureApp
     public const string VariantVariable = "NETANYTHING_FIXTURE_VARIANT";
 
     /// <summary>Variants that change behaviour; the gate must refuse each of them.</summary>
-    public static readonly string[] WrongVariants = ["status", "body", "header", "cookie", "error-type", "crash"];
+    /// <summary>Name of the variable with the fixture's SQLite connection string. Without it the fixture stores nothing.</summary>
+    public const string DatabaseVariable = "FIXTURE_DB";
 
     public static async Task<int> RunAsync(string url)
     {
@@ -35,6 +37,10 @@ public static class FixtureApp
         app.UseDeveloperExceptionPage();
 
         var issuedTokens = new ConcurrentDictionary<string, bool>();
+        var database = Environment.GetEnvironmentVariable(DatabaseVariable);
+        Execute(database, "CREATE TABLE IF NOT EXISTS Items (Id INTEGER PRIMARY KEY, Name TEXT, Price REAL)");
+        Execute(database, "CREATE TABLE IF NOT EXISTS Orders (Id TEXT PRIMARY KEY, PlacedAt TEXT, Total REAL)");
+        Execute(database, "INSERT INTO Items (Name, Price) VALUES ('Mug', 8.5)");
 
         app.MapGet("/", (HttpContext context) =>
         {
@@ -63,9 +69,14 @@ public static class FixtureApp
         app.MapPost("/items", async (HttpContext context) =>
         {
             var form = await context.Request.ReadFormAsync();
-            return issuedTokens.ContainsKey(form["__RequestVerificationToken"].ToString())
-                ? Results.Redirect("/items")
-                : Results.BadRequest();
+            if (!issuedTokens.ContainsKey(form["__RequestVerificationToken"].ToString()))
+            {
+                return Results.BadRequest();
+            }
+
+            // The "database" variant answers as before but stores a different price.
+            Execute(database, "INSERT INTO Items (Name, Price) VALUES ($name, $price)", ("$name", form["name"].ToString()), ("$price", variant == "database" ? 0 : 8.5));
+            return Results.Redirect("/items");
         });
 
         app.MapGet("/orders/{id:int}", (int id) => id == 1
@@ -73,6 +84,13 @@ public static class FixtureApp
                 $"<p>Order {Guid.NewGuid()}</p><p>Placed {DateTimeOffset.Now.ToString("M/d/yyyy h:mm:ss tt zzz", CultureInfo.InvariantCulture)}</p><p>Total 34.00</p>",
                 "text/html")
             : Results.Text("No such order.", statusCode: variant == "status" ? 404 : 400));
+
+        app.MapPost("/orders", () =>
+        {
+            Execute(database, "INSERT INTO Orders (Id, PlacedAt, Total) VALUES ($id, $placedAt, 34)",
+                ("$id", Guid.NewGuid().ToString()), ("$placedAt", DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture)));
+            return Results.Text("created", statusCode: 201);
+        });
 
         app.MapGet("/me", () => Results.Content(
             $$"""{"id":"{{Guid.NewGuid()}}","token":"eyJ{{NewToken()}}.eyJ{{NewToken()}}.{{NewToken()}}"}""",
@@ -87,6 +105,36 @@ public static class FixtureApp
 
         await app.RunAsync();
         return 0;
+    }
+
+    /// <summary>Deletes the fixture's database file so that the next run starts from the seed data.</summary>
+    public static int ResetDatabase(string[] args)
+    {
+        if (!args.Contains("--nothing"))
+        {
+            File.Delete(args[^1]);
+        }
+
+        return 0;
+    }
+
+    private static void Execute(string? connectionString, string sql, params (string Name, object Value)[] parameters)
+    {
+        if (connectionString is null)
+        {
+            return;
+        }
+
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder(connectionString) { Pooling = false }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        foreach (var (name, value) in parameters)
+        {
+            command.Parameters.AddWithValue(name, value);
+        }
+
+        command.ExecuteNonQuery();
     }
 
     private static string NewToken() =>

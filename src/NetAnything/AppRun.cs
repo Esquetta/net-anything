@@ -21,12 +21,14 @@ public static partial class AppRun
     {
         var config = workspace.Config;
         var requests = workspace.Requests;
+        var databases = new Databases(config, appEnvironment);
         RequireNothingListening(config);
-        using var process = Start(config, workspace.RepoDirectory, appEnvironment);
+        await ResetDatabasesAsync(config, databases, workspace.RepoDirectory, appEnvironment);
+        using var process = Start(config.Start, config, workspace.RepoDirectory, appEnvironment);
         try
         {
             await WaitUntilReadyAsync(process, config);
-            var responses = await SendAllAsync(config, requests);
+            var responses = await SendAllAsync(config, requests, databases);
             // If our process is gone, something else answered: its answers say nothing about this code.
             return process.HasExited
                 ? throw new ToolException($"The app exited with code {process.ExitCode} while the requests were running.")
@@ -57,32 +59,53 @@ public static partial class AppRun
         }
     }
 
-    private static Process Start(Config config, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment)
+    // Two runs can only be compared when both start from the same data; only the user knows how to get there.
+    private static async Task ResetDatabasesAsync(Config config, Databases databases, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment)
+    {
+        if (!databases.Any)
+        {
+            return;
+        }
+
+        if (config.ResetDatabase is null)
+        {
+            throw new ToolException($"{Workspace.FolderName}/config.json lists databases but has no resetDatabase command. Without it two runs cannot start from the same data.");
+        }
+
+        using var reset = Start(config.ResetDatabase, config, repoDirectory, appEnvironment);
+        await reset.WaitForExitAsync();
+        if (reset.ExitCode != 0)
+        {
+            throw new ToolException($"The resetDatabase command exited with code {reset.ExitCode}.");
+        }
+    }
+
+    private static Process Start(StartConfig command, Config config, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment)
     {
         string Expand(string value) => value.Replace("{baseUrl}", config.BaseUrl);
 
-        var start = new ProcessStartInfo(config.Start.Command)
+        var start = new ProcessStartInfo(command.Command)
         {
-            WorkingDirectory = Path.GetFullPath(Path.Combine(repoDirectory, config.Start.WorkingDirectory ?? ".")),
+            WorkingDirectory = Path.GetFullPath(Path.Combine(repoDirectory, command.WorkingDirectory ?? ".")),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        foreach (var arg in config.Start.Args ?? [])
+        foreach (var arg in command.Args ?? [])
         {
             start.ArgumentList.Add(Expand(arg));
         }
 
-        foreach (var (name, value) in (config.Start.Environment ?? []).Concat(appEnvironment ?? new Dictionary<string, string>()))
+        foreach (var (name, value) in (command.Environment ?? []).Concat(appEnvironment ?? new Dictionary<string, string>()))
         {
             start.Environment[name] = Expand(value);
         }
 
         try
         {
-            var process = Process.Start(start) ?? throw new ToolException($"The app could not be started: '{config.Start.Command}' did not start.");
-            // The app's output is not part of the recording; drain it so a full pipe cannot block the app.
+            var process = Process.Start(start) ?? throw new ToolException($"'{command.Command}' did not start.");
+            // The output is not part of the recording; drain it so a full pipe cannot block the app.
             process.OutputDataReceived += (_, _) => { };
             process.ErrorDataReceived += (_, _) => { };
             process.BeginOutputReadLine();
@@ -91,7 +114,7 @@ public static partial class AppRun
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or DirectoryNotFoundException)
         {
-            throw new ToolException($"The app could not be started: {error.Message}");
+            throw new ToolException($"'{command.Command}' could not be started: {error.Message}");
         }
     }
 
@@ -120,7 +143,7 @@ public static partial class AppRun
         throw new ToolException($"The app could not be started: no answer from {config.BaseUrl}{config.ReadyPath} within {config.ReadyTimeoutSeconds} seconds.");
     }
 
-    private static async Task<IReadOnlyList<Response>> SendAllAsync(Config config, RequestStep[] requests)
+    private static async Task<IReadOnlyList<Response>> SendAllAsync(Config config, RequestStep[] requests, Databases databases)
     {
         using var handler = new HttpClientHandler { AllowAutoRedirect = false, CookieContainer = new CookieContainer() };
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) };
@@ -130,9 +153,25 @@ public static partial class AppRun
         var bodies = new Dictionary<string, string>();
         var captured = new Dictionary<string, string>();
         var responses = new List<Response>();
+        var state = Databases.Empty;
+        if (databases.Any)
+        {
+            state = databases.Read();
+            responses.Add(new Response(Response.StartStep, 0, new Dictionary<string, string>(), [], null, Database: Databases.Changes(Databases.Empty, state)));
+        }
+
         foreach (var step in requests)
         {
-            responses.Add(await SendAsync(client, config.BaseUrl, step, headers, bodies, captured));
+            var response = await SendAsync(client, config.BaseUrl, step, headers, bodies, captured);
+            if (databases.Any)
+            {
+                // What the request left behind is part of its behaviour.
+                var now = databases.Read();
+                response = response with { Database = Databases.Changes(state, now) };
+                state = now;
+            }
+
+            responses.Add(response);
         }
 
         return responses;

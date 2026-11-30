@@ -16,7 +16,9 @@ public sealed record Config(
     string BaseUrl,
     string ReadyPath = "/",
     int ReadyTimeoutSeconds = 60,
-    string[]? Headers = null);
+    string[]? Headers = null,
+    DatabaseConfig[]? Databases = null,
+    StartConfig? ResetDatabase = null);
 
 public sealed record RequestStep(
     string Id,
@@ -65,6 +67,11 @@ public sealed class Workspace(string repoDirectory)
             if (steps.Length == 0)
             {
                 throw new ToolException($"{FolderName}/requests.json has no steps; a gate with nothing to compare would always pass.");
+            }
+
+            if (steps.Any(step => step.Id == Response.StartStep))
+            {
+                throw new ToolException($"{FolderName}/requests.json must not use the step id '{Response.StartStep}'; the tool uses it for the starting data.");
             }
 
             var duplicate = steps.GroupBy(step => step.Id).FirstOrDefault(group => group.Count() > 1);
