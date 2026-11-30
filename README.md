@@ -47,6 +47,19 @@ dotnet tool install --global --add-source ./artifacts net-anything
 net-anything selftest
 ```
 
+Then, in the repository of the app:
+
+```text
+net-anything setup
+net-anything doctor
+```
+
+`setup` tells your coding agent the rules. It writes a section into `AGENTS.md` (read by Codex, Cursor, Gemini CLI and OpenCode), a pointer to it in `CLAUDE.md`, a Claude Code skill in `.claude/skills/net-anything/`, and, when there is no `.netanything/` folder yet, starter files to fill in. Its sections sit between markers; running it again refreshes only those and leaves the rest of your files, their line endings included, as they are. A skill file you wrote yourself is not replaced.
+
+The rules it gives the agent: the work is done when `gate` passes; never touch `.netanything/` or record again on changed code; when the gate fails, fix the app; a difference that looks harmless is reported to you, not accepted; and the `probe` result goes into the final report.
+
+`doctor` checks what `record` and `gate` need (git, the SDK, the config, a free port, the database variables, an untouched recording) and says which part is missing. It does not start the app. Pass `--base <branch>` when your base branch is not the remote default, `main` or `master`.
+
 `.netanything/config.json`:
 
 ```json

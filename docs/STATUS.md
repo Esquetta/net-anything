@@ -22,9 +22,12 @@ Last updated: 2026-11-30.
 
 | 2026-11-30 | `probe --max 12 --in src/Web`: 3 of 12 planted changes caught in 227 seconds; the working tree stayed clean and the temporary worktree was removed. The 9 missed ones are in account management, logout revocation and the admin edit page, which the 40 recorded requests do not reach | same, upgraded branch |
 
+| 2026-11-30 | `setup` wrote `AGENTS.md`, `CLAUDE.md` and the skill into that repository and the gate still passed afterwards; `doctor --base` reported all eight checks ok, and named the missing database variable when it was not set | same |
+| 2026-11-30 | The packed and installed tool: `selftest` 18/18, `doctor` ok, and `gate` 41/41 with SQL Server and the `PublicApi` stand-in | same |
+
 ## Tested
 
-90 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
+108 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
 
 - Comparison of status, headers, cookies and body; scrub rules; server errors compared by exception type, or by body when no type is found.
 - Rule proposals for anti-forgery tokens, data-protected cookies, JWTs, GUIDs and clock values, including two runs that fall in the same second. A proposed rule applies only to the steps where the noise was seen, and a clock rule keeps the time zone suffix comparable.
@@ -40,6 +43,8 @@ Last updated: 2026-11-30.
 - Calls to other services: `record` asks the real service once and stores its answers; `gate` passes with the real service stopped; `gate` fails when the app sends a different body, drops a header, makes a call that was not recorded, or (comparison only) makes its calls in a different order; `Authorization`, `Set-Cookie` and header values never reach the committed files; `record` refuses an unreachable service, a call that cannot be answered again, and a misspelt `{standIn:...}`; `gate` refuses edited stored answers.
 - A proposed scrub rule covers one place (body, cookie, header, database or outgoing call) of the steps where the noise was seen.
 - `probe` against a real app built from source in a temporary repo: reports a caught and two missed changes with file and line, leaves out log statements and a test project, leaves the working tree and the worktree list as they were, stops when the unchanged copy does not pass, and refuses a start command with an absolute path into the working tree.
+- `setup`: writes the rules, the pointer, the skill and starter files; keeps existing text and line endings; refreshes its own section; refuses markers that do not pair up and then writes nothing; keeps a hand-written skill file.
+- `doctor`: passes a ready repository; reports unfilled starter files, a busy address, a missing database variable (never its value), an edited recording and a broken config without stopping at it; does not print the start command's arguments; honours `--base`.
 - `selftest`: 18 checks. Run by hand from the packed and installed tool when it had 17.
 
 ## Not working or not done
@@ -70,6 +75,8 @@ Last updated: 2026-11-30.
   - An error the real service gave while recording is replayed in every gate; `record` prints a note for 5xx answers.
   - The stand-in's port changes on every run; an app that prints its dependency's address shows that as noise.
 - **Requests are hand-written.** No traffic capture, no route discovery.
+- **Agent setup is text only.** The rules and the skill have not been tried with a coding agent doing a real upgrade end to end. There is no MCP server, and nothing stops an agent that ignores the rules except the checks in `gate`. `setup` does not detect a `CLAUDE.md` that is a hard link to `AGENTS.md`, and it treats markers inside a code block as real markers.
+- **`doctor`** checks only the IPv4 loopback address for a busy port, and does not connect to the database.
 - **.NET Framework apps** (System.Web, WCF, WebForms): not attempted.
 - **Linux and macOS:** not run.
 - **JSON request bodies and custom request headers:** not supported; forms only.
