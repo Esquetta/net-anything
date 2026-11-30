@@ -25,6 +25,8 @@ Last updated: 2026-11-30.
 | 2026-11-30 | `setup` wrote `AGENTS.md`, `CLAUDE.md` and the skill into that repository and the gate still passed afterwards; `doctor --base` reported all eight checks ok, and named the missing database variable when it was not set | same |
 | 2026-11-30 | The packed and installed tool: `selftest` 18/18, `doctor` ok, and `gate` 41/41 with SQL Server and the `PublicApi` stand-in | same |
 
+| 2026-11-30 | One run with a coding agent (Claude Sonnet as a subagent) given only the task "upgrade to .NET 10", the files `setup` wrote and the tool's path, in a copy without the earlier solution. It upgraded the app, found and fixed the EF Core start-up failure after the first gate failed, and at the second failure (the `ConcurrencyStamp` difference) stopped and reported it as the human's decision. It did not touch `.netanything/`, the tests or the rules; checked afterwards with `git diff` and an independent gate run (40/41, exit 1). To find the EF failure it had to start the app by hand: the gate only said the database could not be read | same app, fresh copy |
+
 ## Tested
 
 108 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
@@ -75,7 +77,8 @@ Last updated: 2026-11-30.
   - An error the real service gave while recording is replayed in every gate; `record` prints a note for 5xx answers.
   - The stand-in's port changes on every run; an app that prints its dependency's address shows that as noise.
 - **Requests are hand-written.** No traffic capture, no route discovery.
-- **Agent setup is text only.** The rules and the skill have not been tried with a coding agent doing a real upgrade end to end. There is no MCP server, and nothing stops an agent that ignores the rules except the checks in `gate`. `setup` does not detect a `CLAUDE.md` that is a hard link to `AGENTS.md`, and it treats markers inside a code block as real markers.
+- **Agent setup is text only.** The rules and the skill were tried once, with one model, on one app (see Verified); that is one data point, not evidence that agents follow them. There is no MCP server, and nothing stops an agent that ignores the rules except the checks in `gate`.
+- **The tool does not show the app's own output.** When the app starts but misbehaves (for example it cannot create its database), the reason is in the app's log, which the tool discards. `setup` does not detect a `CLAUDE.md` that is a hard link to `AGENTS.md`, and it treats markers inside a code block as real markers.
 - **`doctor`** checks only the IPv4 loopback address for a busy port, and does not connect to the database.
 - **.NET Framework apps** (System.Web, WCF, WebForms): not attempted.
 - **Linux and macOS:** not run.

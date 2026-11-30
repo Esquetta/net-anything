@@ -80,6 +80,7 @@ public static class Setup
         | `FAIL: the code is not acceptable` | A test was removed or disabled, or a recorded answer appears as a literal in the code. | Undo that. |
         | `... was changed after recording`, `uncommitted changes in .netanything/`, `must be committed by itself` or `not part of <branch>` | `.netanything/` was edited, or recorded again on changed code. | Restore `.netanything/` from the base branch. |
         | `The app could not be started` | The app does not build or does not come up. | Fix the build; run `net-anything doctor`. |
+        | `The database ... could not be read` | The app answers but did not create or open its database. The tool does not show the app's log. | Start the app yourself with the command and environment from `.netanything/config.json`, read its start-up log, stop it again. |
 
         4. If a difference looks harmless, stop and report it to the human with the step and the lines. Do not add scrub rules yourself.
 
