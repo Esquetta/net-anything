@@ -29,10 +29,12 @@ public static class Cli
                     return await Commands.GateAsync(workspace, output, appEnvironment, baseBranch: null);
                 case "gate" when args.Length == 3 && args[1] == "--base":
                     return await Commands.GateAsync(workspace, output, appEnvironment, baseBranch: args[2]);
+                case "probe" when ProbeOptions(args) is var (max, folder):
+                    return await Probe.RunAsync(workspace, output, appEnvironment, max, folder);
                 case "selftest" when args.Length == 1:
                     return await Selftest.RunAsync(output);
                 default:
-                    output.WriteLine("Usage: net-anything record | gate [--base <branch>] | selftest");
+                    output.WriteLine("Usage: net-anything record | gate [--base <branch>] | probe [--max <n>] [--in <folder>] | selftest");
                     return 2;
             }
         }
@@ -42,5 +44,34 @@ public static class Cli
             output.WriteLine(error is ToolException ? $"FAIL: {error.Message}" : $"FAIL: {error.GetType().Name}: {error.Message}");
             return 1;
         }
+    }
+
+    // probe [--max <n>] [--in <folder>]; null when the arguments are not understood.
+    private static (int Max, string? Folder)? ProbeOptions(string[] args)
+    {
+        var max = 20;
+        string? folder = null;
+        for (var index = 1; index < args.Length; index += 2)
+        {
+            if (index + 1 >= args.Length)
+            {
+                return null;
+            }
+
+            if (args[index] == "--max" && int.TryParse(args[index + 1], out var parsed) && parsed > 0)
+            {
+                max = parsed;
+            }
+            else if (args[index] == "--in")
+            {
+                folder = args[index + 1];
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        return (max, folder);
     }
 }

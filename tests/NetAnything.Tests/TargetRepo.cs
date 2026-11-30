@@ -157,6 +157,16 @@ public sealed class TargetRepo : IDisposable
         Git("-c", "user.name=test", "-c", "user.email=test@localhost", "commit", "-q", "-m", message);
     }
 
+    public string GitOutput(params string[] args)
+    {
+        var start = new ProcessStartInfo("git") { WorkingDirectory = Path, RedirectStandardOutput = true };
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        using var process = Process.Start(start)!;
+        var output = process.StandardOutput.ReadToEnd().Trim();
+        process.WaitForExit();
+        return output;
+    }
+
     public void Git(params string[] args)
     {
         var start = new ProcessStartInfo("git") { WorkingDirectory = Path, RedirectStandardError = true, RedirectStandardOutput = true };

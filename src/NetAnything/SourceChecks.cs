@@ -162,7 +162,8 @@ public static partial class SourceChecks
             .Select(related => TextSpan.FromBounds(related[0].SpanStart, related[^1].Span.End)),
     ];
 
-    private static bool HasTests(SyntaxNode? root) =>
+    /// <summary>True when the file holds test methods; such a file is not production code.</summary>
+    public static bool HasTests(SyntaxNode? root) =>
         WithDisabledCode(root).SelectMany(code => code.DescendantNodes()).OfType<MethodDeclarationSyntax>()
             .Any(method => AttributeNames(method.AttributeLists).Any(TestAttributes.Contains));
 
