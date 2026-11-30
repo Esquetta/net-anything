@@ -1,5 +1,9 @@
 using System.Net;
 using System.Net.Sockets;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using NetAnything.Fixture;
 
 namespace NetAnything;
@@ -22,6 +26,7 @@ public static class Selftest
         new("changed cookie attribute", ShouldPass: false, "cookie"),
         new("changed exception type", ShouldPass: false, "error-type"),
         new("stored data changed, same response", ShouldPass: false, "database"),
+        new("different call to another service, same response", ShouldPass: false, "outgoing"),
         new("app that cannot start", ShouldPass: false, "crash"),
         new("recording edited after it was made", ShouldPass: false, "status", repo =>
         {
@@ -76,7 +81,8 @@ public static class Selftest
         var repo = new Repo(Directory.CreateTempSubdirectory("net-anything-selftest-").FullName);
         try
         {
-            repo.Initialise();
+            await using var service = await StartOtherServiceAsync();
+            repo.Initialise(service.Urls.First());
             var (recordExit, recordOutput) = await repo.Tool("", "record");
             if (recordExit != 0)
             {
@@ -113,6 +119,18 @@ public static class Selftest
         }
     }
 
+    // The service the fixture app calls. Only the recording run reaches it; every gate is answered from the recording.
+    private static async Task<WebApplication> StartOtherServiceAsync()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        var service = builder.Build();
+        service.Run(context => context.Response.WriteAsync(context.Request.Path == "/notify" ? "queued" : "rate 1.08"));
+        await service.StartAsync();
+        return service;
+    }
+
     private sealed class Repo(string directory)
     {
         public string Directory { get; } = directory;
@@ -120,13 +138,14 @@ public static class Selftest
         // Outside the repo, so that the database file never shows up as an uncommitted change.
         private string DatabaseFile => Directory + "-fixture.db";
 
-        public void Initialise()
+        public void Initialise(string otherService)
         {
             var folder = System.IO.Directory.CreateDirectory(Path.Combine(Directory, Workspace.FolderName)).FullName;
             var toolDll = typeof(Selftest).Assembly.Location.Replace("\\", "/");
             File.WriteAllText(Path.Combine(folder, "config.json"), $$"""
                 {
-                  "start": { "command": "dotnet", "args": ["{{toolDll}}", "fixture", "{baseUrl}"] },
+                  "start": { "command": "dotnet", "args": ["{{toolDll}}", "fixture", "{baseUrl}"], "environment": { "{{FixtureApp.UpstreamVariable}}": "{standIn:rates}" } },
+                  "standIns": [ { "name": "rates", "upstream": "{{otherService}}" } ],
                   "databases": [ { "name": "shop", "provider": "sqlite", "connectionStringVariable": "{{FixtureApp.DatabaseVariable}}" } ],
                   "resetDatabase": { "command": "dotnet", "args": ["{{toolDll}}", "fixture-reset", "{{DatabaseFile.Replace("\\", "/")}}"] },
                   "baseUrl": "http://127.0.0.1:{{FreePort()}}",
@@ -142,6 +161,8 @@ public static class Selftest
                   { "id": "order", "method": "GET", "path": "/orders/1" },
                   { "id": "order-missing", "method": "GET", "path": "/orders/9" },
                   { "id": "me", "method": "GET", "path": "/me" },
+                  { "id": "rates", "method": "GET", "path": "/rates" },
+                  { "id": "notify", "method": "POST", "path": "/notify" },
                   { "id": "boom", "method": "GET", "path": "/boom" }
                 ]
                 """);
