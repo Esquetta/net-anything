@@ -35,6 +35,8 @@ FAIL
 
 Server errors are compared by exception type, not by message.
 
+When a run cannot finish because the app does not start, exits, or cannot open its database, the failure is followed by the app's own error lines, so you do not have to start it by hand to see why.
+
 `net-anything selftest` proves this on your machine: it records a built-in fixture app and runs 18 checks. The gate must pass the unchanged app and an app whose error message alone changed, and refuse eight planted faults and eight tampering attempts.
 
 ## Setup

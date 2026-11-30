@@ -102,7 +102,12 @@ public static partial class AppRun
                 var looksLikeAnError = LooksLikeAnError().IsMatch(line);
                 if (_errors.Count < ErrorLinesKept && (looksLikeAnError || (_following > 0 && char.IsWhiteSpace(line[0]))))
                 {
-                    _errors.Add(line);
+                    // An app that retries logs the same error many times; once is enough.
+                    if (!_errors.Contains(line))
+                    {
+                        _errors.Add(line);
+                    }
+
                     _following = looksLikeAnError ? LinesAfterAnError : _following - 1;
                     return;
                 }
