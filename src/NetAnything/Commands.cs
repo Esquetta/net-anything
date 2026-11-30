@@ -11,8 +11,12 @@ public static class Commands
             return 1;
         }
 
-        var first = await AppRun.ReplayAsync(workspace, appEnvironment);
-        var second = await AppRun.ReplayAsync(workspace, appEnvironment);
+        // The real services are asked once. The baseline is then measured against their stored answers,
+        // so that a service whose answers vary cannot make the baseline look unstable.
+        var usesStandIns = workspace.Config.StandIns is { Length: > 0 };
+        var answers = usesStandIns ? (await AppRun.ReplayAsync(workspace, appEnvironment, storedAnswers: null)).Captured : [];
+        var first = (await AppRun.ReplayAsync(workspace, appEnvironment, answers)).Responses;
+        var second = (await AppRun.ReplayAsync(workspace, appEnvironment, answers)).Responses;
 
         var failed = first.Concat(second).Where(response => response.Error is not null).ToList();
         if (failed.Count > 0)
@@ -39,6 +43,11 @@ public static class Commands
 
         workspace.Write("scrub.json", rules);
         workspace.Write("recording.json", new Recording([.. Behaviour.Views(first, rules)]));
+        if (usesStandIns)
+        {
+            workspace.Write("outgoing.json", answers);
+        }
+
         workspace.Write("lock.json", new Lock(baseCommit, workspace.HashLockedFiles()));
 
         output.WriteLine($"Recorded {first.Count} steps; two runs of the unchanged app match.");
@@ -58,6 +67,11 @@ public static class Commands
             output.WriteLine("  note: no request changed any data. If you expected changes, check that the tool reads the database the app writes to.");
         }
 
+        if (usesStandIns)
+        {
+            output.WriteLine($"  note: {Workspace.FolderName}/outgoing.json holds {answers.Count} answers of the real services as they were received. Read it before you commit it, and record against test accounts.");
+        }
+
         output.WriteLine($"Commit {Workspace.FolderName}/ by itself, on the base branch, before changing the app.");
         return 0;
     }
@@ -74,7 +88,7 @@ public static class Commands
 
         var recording = workspace.Recording;
         var rules = workspace.ScrubRules;
-        var current = await AppRun.ReplayAsync(workspace, appEnvironment);
+        var current = (await AppRun.ReplayAsync(workspace, appEnvironment, workspace.Outgoing)).Responses;
         var diffs = Behaviour.Diff(recording.Steps, Behaviour.Views(current, rules));
 
         var total = recording.Steps.Length;

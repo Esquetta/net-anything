@@ -9,7 +9,8 @@ public sealed record Response(
     string? Body,
     string? BodySha256 = null,
     string? Error = null,
-    IReadOnlyList<string>? Database = null)
+    IReadOnlyList<string>? Database = null,
+    IReadOnlyList<string>? Outgoing = null)
 {
     /// <summary>Id of the pseudo-step that holds the data the app starts with, before any request.</summary>
     public const string StartStep = "(start)";

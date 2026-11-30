@@ -1,3 +1,7 @@
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -40,9 +44,40 @@ public sealed class TargetRepo : IDisposable
 
     private readonly string? _databaseFile;
 
-    public TargetRepo(bool withDatabase = false)
+    private readonly Microsoft.AspNetCore.Builder.WebApplication? _upstream;
+    private readonly System.Collections.Concurrent.ConcurrentBag<string> _upstreamCalls = [];
+
+    /// <summary>How often the real service behind the stand-in was asked for <paramref name="path"/>.</summary>
+    public int UpstreamCalls(string path) => _upstreamCalls.Count(call => call == path);
+
+    public void StopUpstream() => _upstream!.StopAsync().GetAwaiter().GetResult();
+
+    // A stand-in for "someone else's service": every answer is different, and it sets a session cookie.
+    private Microsoft.AspNetCore.Builder.WebApplication StartUpstream(string url)
+    {
+        var builder = Microsoft.AspNetCore.Builder.WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls(url);
+        var app = builder.Build();
+        var answers = 0;
+        app.Run(async context =>
+        {
+            _upstreamCalls.Add(context.Request.Path);
+            context.Response.Headers.Append("Set-Cookie", "session=upstream-session; path=/");
+            context.Response.StatusCode = context.Request.Path == "/notify" ? 202 : 200;
+            await context.Response.WriteAsync(context.Request.Path == "/notify" ? "queued" : $"rate {Interlocked.Increment(ref answers)}");
+        });
+        app.StartAsync().GetAwaiter().GetResult();
+        return app;
+    }
+
+    public TargetRepo(bool withDatabase = false, bool withUpstream = false)
     {
         var toolDll = ToolDll;
+        var upstreamUrl = $"http://127.0.0.1:{FreePort()}";
+        _upstream = withUpstream ? StartUpstream(upstreamUrl) : null;
+        var standIns = withUpstream ? $$"""  "standIns": [ { "name": "rates", "upstream": "{{upstreamUrl}}" } ],""" : "";
+        var environment = withUpstream ? """, "environment": { "FIXTURE_UPSTREAM": "{standIn:rates}" }""" : "";
         _databaseFile = withDatabase ? Path + "-fixture.db" : null;
         var database = withDatabase
             ? $$"""
@@ -52,8 +87,9 @@ public sealed class TargetRepo : IDisposable
             : "";
         Write(".netanything/config.json", $$"""
             {
-              "start": { "command": "dotnet", "args": ["{{toolDll}}", "fixture", "{baseUrl}"] },
+              "start": { "command": "dotnet", "args": ["{{toolDll}}", "fixture", "{baseUrl}"]{{environment}} },
               {{database}}
+              {{standIns}}
               "baseUrl": "{{BaseUrl}}",
               "readyTimeoutSeconds": 30
             }
@@ -73,6 +109,11 @@ public sealed class TargetRepo : IDisposable
         if (withDatabase)
         {
             Write(".netanything/requests.json", Read(".netanything/requests.json").Replace("{ \"id\": \"boom\"", "{ \"id\": \"place-order\", \"method\": \"POST\", \"path\": \"/orders\" },\n  { \"id\": \"read-order\", \"method\": \"GET\", \"path\": \"/orders/1\" },\n  { \"id\": \"boom\""));
+        }
+
+        if (withUpstream)
+        {
+            Write(".netanything/requests.json", Read(".netanything/requests.json").Replace("{ \"id\": \"boom\"", "{ \"id\": \"rates\", \"method\": \"GET\", \"path\": \"/rates\" },\n  { \"id\": \"notify\", \"method\": \"POST\", \"path\": \"/notify\" },\n  { \"id\": \"boom\""));
         }
 
         Write("app.txt", "original");
@@ -129,6 +170,7 @@ public sealed class TargetRepo : IDisposable
 
     public void Dispose()
     {
+        _upstream?.StopAsync().GetAwaiter().GetResult();
         try
         {
             foreach (var file in Directory.EnumerateFiles(Path, "*", SearchOption.AllDirectories))

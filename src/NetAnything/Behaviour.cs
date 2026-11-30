@@ -21,6 +21,7 @@ public static partial class Behaviour
         lines.AddRange(response.SetCookies.Select(c => "set-cookie: " + Scrub(c, "cookie", response, rules)).Order(StringComparer.Ordinal));
 
         lines.AddRange((response.Database ?? []).Select(change => "database: " + Scrub(change, "database", response, rules)).Order(StringComparer.Ordinal));
+        lines.AddRange((response.Outgoing ?? []).Select(call => "outgoing: " + Scrub(call, "outgoing", response, rules)).Order(StringComparer.Ordinal));
 
         var incomparable = rules.FirstOrDefault(rule => rule.Incomparable && AppliesTo(rule, response));
         // Errors are compared by type; the message and the stack trace are not behaviour.
@@ -192,7 +193,8 @@ public static partial class Behaviour
 
     private static IEnumerable<string> Texts(ScrubRule rule, Response response) =>
         (rule.In.Contains("body") && response.Body is not null ? [response.Body] : Array.Empty<string>())
-        .Concat(rule.In.Contains("database") ? response.Database ?? [] : []);
+        .Concat(rule.In.Contains("database") ? response.Database ?? [] : [])
+        .Concat(rule.In.Contains("outgoing") ? response.Outgoing ?? [] : []);
 
     private static int Differences(Response first, Response second, IReadOnlyList<ScrubRule> rules) =>
         DifferingCharacters(View(first, rules).Lines, View(second, rules).Lines);
@@ -251,7 +253,7 @@ public static partial class Behaviour
             @"^([^=]+)=CfDJ8[\w-]+", "${1}=<PROTECTED>")),
         new(new ScrubRule("Cookie expiry is relative to the current date. Deletions (1970) are kept.", ["cookie"],
             @"expires=(?!Thu, 01 Jan 1970)[^;]+", "expires=<DATE>"), Matches),
-        new(new ScrubRule("JSON Web Token: its nbf/exp/iat claims follow the clock.", ["body"],
+        new(new ScrubRule("JSON Web Token: its nbf/exp/iat claims follow the clock.", ["body", "outgoing"],
             @"eyJ[\w-]+\.[\w-]+\.[\w-]+", "<JWT>")),
         new(new ScrubRule("ASP.NET Core Identity security stamp: random per user.", ["body"],
             @"(SecurityStamp"",""value"":"")[A-Z2-7]{32}", "${1}<STAMP>")),
@@ -259,9 +261,9 @@ public static partial class Behaviour
             @"AQAAAA[A-Za-z0-9+/=]{20,}", "<PASSWORD-HASH>"), Matches),
         new(new ScrubRule("ASP.NET Core Identity security stamp stored for a user: random per user.", ["database"],
             @"(SecurityStamp=)[A-Z2-7]{32}", "${1}<STAMP>"), Matches),
-        new(new ScrubRule("GUID generated at run time.", ["body", "cookie", "header"],
+        new(new ScrubRule("GUID generated at run time.", ["body", "cookie", "header", "outgoing"],
             @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "<GUID>")),
-        new(new ScrubRule("Date and time rendered from the clock (ISO 8601).", ["body"],
+        new(new ScrubRule("Date and time rendered from the clock (ISO 8601).", ["body", "outgoing"],
             @"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?", "<DATETIME>"), ShowsTheClock),
         new(new ScrubRule("Date and time rendered from the clock (en-US, 12-hour).", ["body"],
             @"\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2} [AP]M", "<DATETIME-12H>"), ShowsTheClock),

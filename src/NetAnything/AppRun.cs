@@ -9,30 +9,44 @@ namespace NetAnything;
 /// <summary>Starts the app as a fresh process, replays the request list against it, and stops it.</summary>
 public static partial class AppRun
 {
+    /// <param name="Captured">Answers the real services gave during this run; empty unless the run was a capture.</param>
+    public sealed record RunResult(IReadOnlyList<Response> Responses, IReadOnlyList<Exchange> Captured);
+
     public static readonly string[] DefaultHeaders =
     [
         "content-type", "location", "cache-control", "pragma", "www-authenticate", "allow",
         "x-frame-options", "content-security-policy", "strict-transport-security",
     ];
 
-    public static async Task<IReadOnlyList<Response>> ReplayAsync(
+    /// <param name="storedAnswers">Answers the stand-ins serve; null makes them ask the real services and keep what they say.</param>
+    public static async Task<RunResult> ReplayAsync(
         Workspace workspace,
-        IReadOnlyDictionary<string, string>? appEnvironment)
+        IReadOnlyDictionary<string, string>? appEnvironment,
+        IReadOnlyList<Exchange>? storedAnswers)
     {
         var config = workspace.Config;
         var requests = workspace.Requests;
         var databases = new Databases(config, appEnvironment, workspace.RepoDirectory);
         RequireNothingListening(config);
         await ResetDatabasesAsync(config, databases, workspace.RepoDirectory, appEnvironment);
-        using var process = Start(config.Start, config, workspace.RepoDirectory, appEnvironment);
+        await using var standIns = await StandIns.StartAsync(config, storedAnswers);
+        using var process = Start(config.Start, config, workspace.RepoDirectory, appEnvironment, standIns.Expand);
         try
         {
             await WaitUntilReadyAsync(process, config);
-            var responses = await SendAllAsync(config, requests, databases);
+            var responses = await SendAllAsync(config, requests, databases, standIns);
             // If our process is gone, something else answered: its answers say nothing about this code.
-            return process.HasExited
-                ? throw new ToolException($"The app exited with code {process.ExitCode} while the requests were running.")
-                : responses;
+            if (process.HasExited)
+            {
+                throw new ToolException($"The app exited with code {process.ExitCode} while the requests were running.");
+            }
+
+            if (standIns.Unreachable.Count > 0)
+            {
+                throw new ToolException($"The real service could not be reached: {string.Join(", ", standIns.Unreachable)}. It is needed once, while recording.");
+            }
+
+            return new RunResult(responses, standIns.Captured);
         }
         finally
         {
@@ -72,7 +86,7 @@ public static partial class AppRun
             throw new ToolException($"{Workspace.FolderName}/config.json lists databases but has no resetDatabase command. Without it two runs cannot start from the same data.");
         }
 
-        using var reset = Start(config.ResetDatabase, config, repoDirectory, appEnvironment);
+        using var reset = Start(config.ResetDatabase, config, repoDirectory, appEnvironment, value => value);
         await reset.WaitForExitAsync();
         if (reset.ExitCode != 0)
         {
@@ -80,9 +94,9 @@ public static partial class AppRun
         }
     }
 
-    private static Process Start(StartConfig command, Config config, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment)
+    private static Process Start(StartConfig command, Config config, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment, Func<string, string> expandStandIns)
     {
-        string Expand(string value) => value.Replace("{baseUrl}", config.BaseUrl);
+        string Expand(string value) => expandStandIns(value.Replace("{baseUrl}", config.BaseUrl));
 
         var start = new ProcessStartInfo(command.Command)
         {
@@ -146,7 +160,7 @@ public static partial class AppRun
         throw new ToolException($"The app could not be started: no answer from {config.BaseUrl}{config.ReadyPath} within {config.ReadyTimeoutSeconds} seconds.");
     }
 
-    private static async Task<IReadOnlyList<Response>> SendAllAsync(Config config, RequestStep[] requests, Databases databases)
+    private static async Task<IReadOnlyList<Response>> SendAllAsync(Config config, RequestStep[] requests, Databases databases, StandIns standIns)
     {
         using var handler = new HttpClientHandler { AllowAutoRedirect = false, CookieContainer = new CookieContainer() };
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) };
@@ -157,10 +171,13 @@ public static partial class AppRun
         var captured = new Dictionary<string, string>();
         var responses = new List<Response>();
         var state = Databases.Empty;
-        if (databases.Any)
+        if (databases.Any || standIns.Any)
         {
-            state = databases.Read();
-            responses.Add(new Response(Response.StartStep, 0, new Dictionary<string, string>(), [], null, Database: Databases.Changes(Databases.Empty, state)));
+            // What the app stored and whom it called while starting, before any request.
+            state = databases.Any ? databases.Read() : state;
+            responses.Add(new Response(Response.StartStep, 0, new Dictionary<string, string>(), [], null,
+                Database: databases.Any ? Databases.Changes(Databases.Empty, state) : null,
+                Outgoing: standIns.Any ? standIns.TakeCalls() : null));
         }
 
         foreach (var step in requests)
@@ -172,6 +189,11 @@ public static partial class AppRun
                 var now = databases.Read();
                 response = response with { Database = Databases.Changes(state, now) };
                 state = now;
+            }
+
+            if (standIns.Any)
+            {
+                response = response with { Outgoing = standIns.TakeCalls() };
             }
 
             responses.Add(response);

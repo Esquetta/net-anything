@@ -18,7 +18,8 @@ public sealed record Config(
     int ReadyTimeoutSeconds = 60,
     string[]? Headers = null,
     DatabaseConfig[]? Databases = null,
-    StartConfig? ResetDatabase = null);
+    StartConfig? ResetDatabase = null,
+    StandInConfig[]? StandIns = null);
 
 public sealed record RequestStep(
     string Id,
@@ -41,7 +42,7 @@ public sealed class Workspace(string repoDirectory)
     public const string FolderName = ".netanything";
 
     /// <summary>The files a lock covers. Editing any of them after recording invalidates the gate.</summary>
-    public static readonly string[] LockedFiles = ["config.json", "requests.json", "scrub.json", "recording.json"];
+    public static readonly string[] LockedFiles = ["config.json", "requests.json", "scrub.json", "recording.json", "outgoing.json"];
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -82,6 +83,9 @@ public sealed class Workspace(string repoDirectory)
     public ScrubRule[] ScrubRules => Exists("scrub.json") ? Read<ScrubRule[]>("scrub.json") : [];
 
     public Recording Recording => Read<Recording>("recording.json");
+
+    /// <summary>Stored answers of the services the app calls; empty when the app calls none.</summary>
+    public Exchange[] Outgoing => Exists("outgoing.json") ? Read<Exchange[]>("outgoing.json") : [];
 
     public Lock Lock => Read<Lock>("lock.json");
 

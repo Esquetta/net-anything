@@ -22,6 +22,9 @@ public static class FixtureApp
     /// <summary>Name of the variable with the fixture's SQLite connection string. Without it the fixture stores nothing.</summary>
     public const string DatabaseVariable = "FIXTURE_DB";
 
+    /// <summary>Name of the variable with the address of the service the fixture calls.</summary>
+    public const string UpstreamVariable = "FIXTURE_UPSTREAM";
+
     public static async Task<int> RunAsync(string url)
     {
         var variant = Environment.GetEnvironmentVariable(VariantVariable) ?? "";
@@ -90,6 +93,25 @@ public static class FixtureApp
             Execute(database, "INSERT INTO Orders (Id, PlacedAt, Total) VALUES ($id, $placedAt, 34)",
                 ("$id", Guid.NewGuid().ToString()), ("$placedAt", DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture)));
             return Results.Text("created", statusCode: 201);
+        });
+
+        // Calls to another service, whose address comes from configuration.
+        var upstream = Environment.GetEnvironmentVariable(UpstreamVariable);
+        var client = new HttpClient();
+        app.MapGet("/rates", async () =>
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"{upstream}/rate?currency={(variant == "outgoing-extra" ? "USD" : "EUR")}");
+            request.Headers.TryAddWithoutValidation("Authorization", "Bearer secret-token");
+            using var response = await client.SendAsync(request);
+            return Results.Text(response.IsSuccessStatusCode ? await response.Content.ReadAsStringAsync() : $"rates unavailable ({(int)response.StatusCode})");
+        });
+
+        // The "outgoing" variant answers as before but tells the other service a different amount.
+        app.MapPost("/notify", async () =>
+        {
+            using var content = new StringContent(variant == "outgoing" ? "{\"amount\":35}" : "{\"amount\":34}", System.Text.Encoding.UTF8, "application/json");
+            using var response = await client.PostAsync($"{upstream}/notify", content);
+            return Results.Text("sent");
         });
 
         app.MapGet("/me", () => Results.Content(
