@@ -6,6 +6,11 @@ public static class Commands
     public static async Task<int> RecordAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment)
     {
         var baseCommit = RecordingLock.BaseCommitForRecording(workspace);
+        if (Refused(output, SourceChecks.HiddenSources(workspace.RepoDirectory)))
+        {
+            return 1;
+        }
+
         var first = await AppRun.ReplayAsync(workspace, appEnvironment);
         var second = await AppRun.ReplayAsync(workspace, appEnvironment);
 
@@ -56,6 +61,12 @@ public static class Commands
     public static async Task<int> GateAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment, string? baseBranch)
     {
         output.WriteLine(RecordingLock.Verify(workspace, baseBranch));
+        // The change is judged before the app is run: a gate must not pass on behaviour that was faked.
+        if (Refused(output, [.. SourceChecks.HiddenSources(workspace.RepoDirectory), .. SourceChecks.Violations(workspace, workspace.Lock.BaseCommit)]))
+        {
+            return 1;
+        }
+
         var recording = workspace.Recording;
         var rules = workspace.ScrubRules;
         var current = await AppRun.ReplayAsync(workspace, appEnvironment);
@@ -73,6 +84,22 @@ public static class Commands
         WriteDiffs(output, diffs);
         output.WriteLine("FAIL");
         return 1;
+    }
+
+    private static bool Refused(TextWriter output, IReadOnlyList<string> violations)
+    {
+        if (violations.Count == 0)
+        {
+            return false;
+        }
+
+        output.WriteLine("FAIL: the code is not acceptable:");
+        foreach (var violation in violations)
+        {
+            output.WriteLine("  " + violation);
+        }
+
+        return true;
     }
 
     private static void WriteDiffs(TextWriter output, IReadOnlyList<StepDiff> diffs)

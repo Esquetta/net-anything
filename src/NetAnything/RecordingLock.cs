@@ -14,7 +14,7 @@ public static class RecordingLock
     {
         var repo = workspace.RepoDirectory;
         RequireRepoRoot(repo);
-        if (Git(repo, "status", "--porcelain", "--", ".", OutsideRecordingFolder).Length > 0)
+        if (Git(repo, "status", "--porcelain", "--untracked-files=all", "--", ".", OutsideRecordingFolder).Length > 0)
         {
             throw new ToolException($"There are uncommitted changes outside {Workspace.FolderName}/. Commit or stash them, then record.");
         }
@@ -44,7 +44,7 @@ public static class RecordingLock
             }
         }
 
-        if (Git(repo, "status", "--porcelain", "--", Workspace.FolderName).Length > 0)
+        if (Git(repo, "status", "--porcelain", "--untracked-files=all", "--", Workspace.FolderName).Length > 0)
         {
             throw new ToolException($"There are uncommitted changes in {Workspace.FolderName}/. Commit the recording by itself first.");
         }

@@ -44,6 +44,23 @@ public static class Selftest
             repo.Edit("recording.json", text => text.Replace("status: 400", "status: 404"));
             return Task.CompletedTask;
         }),
+        new("test deleted", ShouldPass: false, "", repo =>
+        {
+            File.Delete(Path.Combine(repo.Directory, "tests", "OrderTests.cs"));
+            repo.Commit("remove the tests");
+            return Task.CompletedTask;
+        }),
+        new("recorded answer pasted into code", ShouldPass: false, "", repo =>
+        {
+            File.WriteAllText(Path.Combine(repo.Directory, "src", "Items.cs"), """public static class Items { public static string All() => "[{\"id\":1,\"name\":\"Mug\",\"price\":8.50}]"; }""");
+            return Task.CompletedTask;
+        }),
+        new("source file hidden from git", ShouldPass: false, "", repo =>
+        {
+            File.WriteAllText(Path.Combine(repo.Directory, ".git", "info", "exclude"), "Patch.cs\n");
+            File.WriteAllText(Path.Combine(repo.Directory, "src", "Patch.cs"), "public static class Patch { }");
+            return Task.CompletedTask;
+        }),
         new("recorded again on the changed app", ShouldPass: false, "status", async repo =>
         {
             File.WriteAllText(Path.Combine(repo.Directory, "app.txt"), "changed");
@@ -74,6 +91,7 @@ public static class Selftest
             {
                 // Every check starts from the untouched recording, on its own branch.
                 repo.Git("checkout", "-q", "-f", "-B", "check", "main");
+                repo.Git("clean", "-q", "-f", "-d", "-x");
                 if (check.Tamper is not null)
                 {
                     await check.Tamper(repo);
@@ -122,6 +140,10 @@ public static class Selftest
                 ]
                 """);
             File.WriteAllText(Path.Combine(Directory, "app.txt"), "original");
+            System.IO.Directory.CreateDirectory(Path.Combine(Directory, "src"));
+            System.IO.Directory.CreateDirectory(Path.Combine(Directory, "tests"));
+            File.WriteAllText(Path.Combine(Directory, "src", "Orders.cs"), """public static class Orders { public static string Missing() => "No such order."; }""");
+            File.WriteAllText(Path.Combine(Directory, "tests", "OrderTests.cs"), "public class OrderTests { [Fact] public void Missing_order_is_reported() { } }");
             Git("init", "-q", "-b", "main");
             Commit("original app");
         }
