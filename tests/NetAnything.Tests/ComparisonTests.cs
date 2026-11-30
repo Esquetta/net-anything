@@ -1,0 +1,146 @@
+namespace NetAnything.Tests;
+
+public class ComparisonTests
+{
+    private static Response Html(string id, int status, string body, params string[] cookies) =>
+        new(id, status, new Dictionary<string, string> { ["content-type"] = "text/html" }, cookies, body);
+
+    private static IReadOnlyList<StepDiff> Diff(Response recorded, Response current, params ScrubRule[] rules) =>
+        Behaviour.Diff([Behaviour.View(recorded, rules)], [Behaviour.View(current, rules)]);
+
+    [Fact]
+    public void Identical_responses_match()
+    {
+        var diffs = Diff(Html("home", 200, "<h1>Shop</h1>"), Html("home", 200, "<h1>Shop</h1>"));
+
+        Assert.Empty(diffs);
+    }
+
+    [Fact]
+    public void A_changed_status_code_is_reported_for_its_step()
+    {
+        var diffs = Diff(Html("order", 400, "No such order."), Html("order", 404, "No such order."));
+
+        var diff = Assert.Single(diffs);
+        Assert.Equal("order", diff.StepId);
+        Assert.Contains("-status: 400", diff.Lines);
+        Assert.Contains("+status: 404", diff.Lines);
+    }
+
+    [Fact]
+    public void A_scrub_rule_hides_a_value_that_changes_on_every_run()
+    {
+        var rule = new ScrubRule("random token", ["body"], "value=\"[^\"]+\"", "value=\"<TOKEN>\"");
+
+        var diffs = Diff(Html("form", 200, "<input value=\"abc\" />"), Html("form", 200, "<input value=\"xyz\" />"), rule);
+
+        Assert.Empty(diffs);
+    }
+
+    [Fact]
+    public void A_scrub_rule_does_not_hide_a_change_next_to_the_scrubbed_value()
+    {
+        var rule = new ScrubRule("random token", ["body"], "value=\"[^\"]+\"", "value=\"<TOKEN>\"");
+
+        var diffs = Diff(Html("form", 200, "<input value=\"abc\" /> Total 34.00"), Html("form", 200, "<input value=\"xyz\" /> Total 34.10"), rule);
+
+        Assert.Single(diffs);
+    }
+
+    [Fact]
+    public void Server_errors_are_compared_by_exception_type_not_message()
+    {
+        const string page = "<div class=\"titleerror\">InvalidOperationException: {0}</div>";
+
+        Assert.Empty(Diff(Html("boom", 500, string.Format(page, "first")), Html("boom", 500, string.Format(page, "second"))));
+    }
+
+    [Fact]
+    public void A_different_exception_type_is_a_difference()
+    {
+        var diffs = Diff(
+            Html("boom", 500, "<div class=\"titleerror\">InvalidOperationException: x</div>"),
+            Html("boom", 500, "<div class=\"titleerror\">ArgumentException: x</div>"));
+
+        var diff = Assert.Single(diffs);
+        Assert.Contains("+exception-type: ArgumentException", diff.Lines);
+    }
+
+    [Fact]
+    public void A_step_that_could_not_run_never_matches()
+    {
+        var failed = new Response("home", 0, new Dictionary<string, string>(), [], null, Error: "HttpRequestException");
+
+        Assert.Single(Diff(failed, failed));
+    }
+
+    [Fact]
+    public void A_step_missing_from_one_side_is_a_difference()
+    {
+        var diffs = Behaviour.Diff([Behaviour.View(Html("home", 200, "x"), [])], []);
+
+        Assert.Equal("home", Assert.Single(diffs).StepId);
+    }
+
+    [Fact]
+    public void An_incomparable_rule_blanks_one_step_body_but_still_compares_status()
+    {
+        var rule = new ScrubRule("lists framework internals", ["body"], "", "", Step: "services", Incomparable: true);
+
+        Assert.Empty(Diff(Html("services", 200, "605 rows"), Html("services", 200, "640 rows"), rule));
+        Assert.Single(Diff(Html("services", 200, "605 rows"), Html("services", 500, "640 rows"), rule));
+        Assert.Single(Diff(Html("other", 200, "605 rows"), Html("other", 200, "640 rows"), rule));
+    }
+
+    [Fact]
+    public void Noise_seen_between_two_runs_is_explained_by_proposed_rules_with_reasons()
+    {
+        Response[] Run(string token, string guid, string time) =>
+        [
+            Html("home", 200, $"<input name=\"__RequestVerificationToken\" type=\"hidden\" value=\"{token}\" />",
+                $".AspNetCore.Antiforgery.abc=CfDJ8{token}; path=/; httponly"),
+            Html("order", 200, $"<p>Order {guid}</p><p>Placed {time}</p><p>Total 34.00</p>"),
+        ];
+
+        var proposal = Behaviour.ProposeRules(
+            Run("aaa", "3c0b9475-0d5a-44a8-bc82-49f17d026651", "11/30/2026 8:16:22 PM +03:00"),
+            Run("bbb", "1d6a27d7-b86a-48a0-bc23-ed7eaf782a2e", "11/30/2026 8:16:29 PM +03:00"),
+            []);
+
+        Assert.Empty(proposal.UnexplainedSteps);
+        Assert.NotEmpty(proposal.Rules);
+        Assert.All(proposal.Rules, rule => Assert.False(string.IsNullOrWhiteSpace(rule.Why)));
+    }
+
+    [Fact]
+    public void A_clock_value_is_scrubbed_even_when_both_runs_fell_in_the_same_second()
+    {
+        var now = DateTimeOffset.Now.ToString("M/d/yyyy h:mm:ss tt zzz", System.Globalization.CultureInfo.InvariantCulture);
+        Response[] run = [Html("order", 200, $"<p>Placed {now}</p>")];
+
+        var proposal = Behaviour.ProposeRules(run, run, []);
+
+        Assert.Single(proposal.Rules);
+    }
+
+    [Fact]
+    public void Rules_are_not_proposed_for_noise_that_is_not_there()
+    {
+        Response[] run = [Html("home", 200, "<h1>Shop</h1> 3c0b9475-0d5a-44a8-bc82-49f17d026651 since 3/14/2019 9:00:00 AM")];
+
+        var proposal = Behaviour.ProposeRules(run, run, []);
+
+        Assert.Empty(proposal.Rules);
+    }
+
+    [Fact]
+    public void Noise_no_rule_explains_is_reported_as_unexplained()
+    {
+        var proposal = Behaviour.ProposeRules(
+            [Html("items", 200, "{\"visits\":123456}")],
+            [Html("items", 200, "{\"visits\":654321}")],
+            []);
+
+        Assert.Equal(["items"], proposal.UnexplainedSteps);
+    }
+}

@@ -1,0 +1,98 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace NetAnything;
+
+public sealed record StartConfig(
+    string Command,
+    string[]? Args = null,
+    string? WorkingDirectory = null,
+    Dictionary<string, string>? Environment = null);
+
+public sealed record Config(
+    StartConfig Start,
+    string BaseUrl,
+    string ReadyPath = "/",
+    int ReadyTimeoutSeconds = 60,
+    string[]? Headers = null);
+
+public sealed record RequestStep(
+    string Id,
+    string Method,
+    string Path,
+    Dictionary<string, string>? Form = null,
+    string? AntiforgeryFrom = null,
+    Dictionary<string, string>? Capture = null);
+
+public sealed record Recording(StepView[] Steps);
+
+public sealed record Lock(string BaseCommit, SortedDictionary<string, string> Files);
+
+/// <summary>A problem the user can fix; reported as one line, never as a stack trace.</summary>
+public sealed class ToolException(string message) : Exception(message);
+
+/// <summary>The <c>.netanything/</c> folder of a target repo: the only place the tool reads and writes.</summary>
+public sealed class Workspace(string repoDirectory)
+{
+    public const string FolderName = ".netanything";
+
+    /// <summary>The files a lock covers. Editing any of them after recording invalidates the gate.</summary>
+    public static readonly string[] LockedFiles = ["config.json", "requests.json", "scrub.json", "recording.json"];
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    public string RepoDirectory { get; } = repoDirectory;
+
+    public Config Config => Read<Config>("config.json");
+
+    public RequestStep[] Requests => Read<RequestStep[]>("requests.json");
+
+    public ScrubRule[] ScrubRules => Exists("scrub.json") ? Read<ScrubRule[]>("scrub.json") : [];
+
+    public Recording Recording => Read<Recording>("recording.json");
+
+    public Lock Lock => Read<Lock>("lock.json");
+
+    public bool Exists(string file) => File.Exists(PathOf(file));
+
+    public void Write<T>(string file, T value) => File.WriteAllText(PathOf(file), JsonSerializer.Serialize(value, Json) + "\n");
+
+    public SortedDictionary<string, string> HashLockedFiles() =>
+        new(LockedFiles.ToDictionary(file => file, Hash), StringComparer.Ordinal);
+
+    // Line endings are normalised so that a checkout with autocrlf does not look like tampering.
+    private string Hash(string file)
+    {
+        var text = Exists(file) ? File.ReadAllText(PathOf(file)).ReplaceLineEndings("\n") : "";
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    }
+
+    private T Read<T>(string file)
+    {
+        if (!Exists(file))
+        {
+            throw new ToolException($"{FolderName}/{file} does not exist.");
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<T>(File.ReadAllText(PathOf(file)), Json)
+                ?? throw new ToolException($"{FolderName}/{file} is empty.");
+        }
+        catch (JsonException error)
+        {
+            throw new ToolException($"{FolderName}/{file} is not valid: {error.Message}");
+        }
+    }
+
+    private string PathOf(string file) => Path.Combine(RepoDirectory, FolderName, file);
+}

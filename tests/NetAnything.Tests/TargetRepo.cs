@@ -1,0 +1,103 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+
+namespace NetAnything.Tests;
+
+/// <summary>A throwaway git repo whose "app" is the tool's built-in fixture, started as a real process.</summary>
+public sealed class TargetRepo : IDisposable
+{
+    public string Path { get; } = Directory.CreateTempSubdirectory("net-anything-test-").FullName;
+
+    public TargetRepo()
+    {
+        var toolDll = typeof(Cli).Assembly.Location.Replace("\\", "/");
+        Write(".netanything/config.json", $$"""
+            {
+              "start": { "command": "dotnet", "args": ["{{toolDll}}", "fixture", "{baseUrl}"] },
+              "baseUrl": "http://127.0.0.1:{{FreePort()}}",
+              "readyTimeoutSeconds": 30
+            }
+            """);
+        Write(".netanything/requests.json", """
+            [
+              { "id": "home", "method": "GET", "path": "/" },
+              { "id": "items", "method": "GET", "path": "/items" },
+              { "id": "add-item", "method": "POST", "path": "/items", "antiforgeryFrom": "home", "form": { "name": "Mug" } },
+              { "id": "add-item-no-token", "method": "POST", "path": "/items", "form": { "name": "Mug" } },
+              { "id": "order", "method": "GET", "path": "/orders/1" },
+              { "id": "order-missing", "method": "GET", "path": "/orders/9" },
+              { "id": "me", "method": "GET", "path": "/me" },
+              { "id": "boom", "method": "GET", "path": "/boom" }
+            ]
+            """);
+        Write("app.txt", "original");
+        Git("init", "-q", "-b", "main");
+        Commit("original app");
+    }
+
+    /// <summary>Runs a tool command in this repo, with the fixture app behaving as <paramref name="variant"/>.</summary>
+    public async Task<(int ExitCode, string Output)> Run(string variant, params string[] args)
+    {
+        var output = new StringWriter();
+        var exitCode = await Cli.RunAsync(args, output, Path, new Dictionary<string, string> { ["NETANYTHING_FIXTURE_VARIANT"] = variant });
+        return (exitCode, output.ToString());
+    }
+
+    public async Task RecordAndCommit()
+    {
+        var (exitCode, output) = await Run("", "record");
+        Assert.True(exitCode == 0, output);
+        Commit("record behaviour");
+    }
+
+    public void Write(string relativePath, string content)
+    {
+        var path = System.IO.Path.Combine(Path, relativePath);
+        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, content);
+    }
+
+    public string Read(string relativePath) => File.ReadAllText(System.IO.Path.Combine(Path, relativePath));
+
+    public void Commit(string message)
+    {
+        Git("add", "-A");
+        Git("-c", "user.name=test", "-c", "user.email=test@localhost", "commit", "-q", "-m", message);
+    }
+
+    public void Git(params string[] args)
+    {
+        var start = new ProcessStartInfo("git") { WorkingDirectory = Path, RedirectStandardError = true, RedirectStandardOutput = true };
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        using var process = Process.Start(start)!;
+        var error = process.StandardError.ReadToEnd();
+        process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, $"git {string.Join(' ', args)}: {error}");
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(Path, "*", SearchOption.AllDirectories))
+            {
+                File.SetAttributes(file, FileAttributes.Normal);
+            }
+
+            Directory.Delete(Path, recursive: true);
+        }
+        catch (IOException)
+        {
+            // A leftover temp folder must not fail a test.
+        }
+    }
+
+    private static int FreePort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+}

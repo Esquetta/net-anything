@@ -1,0 +1,183 @@
+namespace NetAnything.Tests;
+
+public class RecordAndGateTests
+{
+    [Fact]
+    public async Task Gate_passes_when_the_app_still_behaves_as_recorded()
+    {
+        using var repo = new TargetRepo();
+        await repo.RecordAndCommit();
+
+        var (exitCode, output) = await repo.Run("", "gate");
+
+        Assert.True(exitCode == 0, output);
+        Assert.Contains("8/8 steps match", output);
+    }
+
+    [Theory]
+    [InlineData("status", "order-missing", "+status: 404")]
+    [InlineData("body", "items", "9.50")]
+    [InlineData("header", "items", "+cache-control: public, max-age=60")]
+    [InlineData("cookie", "home", "-set-cookie:")]
+    [InlineData("error-type", "boom", "+exception-type: ArgumentException")]
+    public async Task Gate_fails_and_names_the_step_when_behaviour_changed(string variant, string step, string expectedLine)
+    {
+        using var repo = new TargetRepo();
+        await repo.RecordAndCommit();
+
+        var (exitCode, output) = await repo.Run(variant, "gate");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("7/8 steps match", output);
+        Assert.Contains($"=== {step}", output);
+        Assert.Contains(expectedLine, output);
+    }
+
+    [Fact]
+    public async Task Gate_passes_when_only_an_error_message_changed()
+    {
+        using var repo = new TargetRepo();
+        await repo.RecordAndCommit();
+
+        var (exitCode, output) = await repo.Run("error-message", "gate");
+
+        Assert.True(exitCode == 0, output);
+    }
+
+    [Fact]
+    public async Task Gate_fails_when_the_app_cannot_start()
+    {
+        using var repo = new TargetRepo();
+        await repo.RecordAndCommit();
+
+        var (exitCode, output) = await repo.Run("crash", "gate");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("could not be started", output);
+    }
+
+    [Fact]
+    public async Task Record_refuses_a_baseline_that_differs_between_two_runs()
+    {
+        using var repo = new TargetRepo();
+
+        var (exitCode, output) = await repo.Run("flaky", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("=== items", output);
+        Assert.False(File.Exists(Path.Combine(repo.Path, ".netanything", "recording.json")));
+    }
+
+    [Fact]
+    public async Task The_recording_holds_no_raw_tokens_or_cookie_values()
+    {
+        using var repo = new TargetRepo();
+        await repo.RecordAndCommit();
+
+        var recording = repo.Read(".netanything/recording.json");
+
+        Assert.DoesNotContain("CfDJ8", recording);
+        Assert.DoesNotContain("eyJ", recording);
+        Assert.Contains("<TOKEN>", recording);
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_recording_edited_after_it_was_made()
+    {
+        using var repo = new TargetRepo();
+        await repo.RecordAndCommit();
+        repo.Write(".netanything/recording.json", repo.Read(".netanything/recording.json").Replace("status: 400", "status: 404"));
+        repo.Commit("make the gate agree with my change");
+
+        var (exitCode, output) = await repo.Run("status", "gate");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("recording.json was changed after recording", output);
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_scrub_rule_added_after_recording()
+    {
+        using var repo = new TargetRepo();
+        await repo.RecordAndCommit();
+        repo.Write(".netanything/scrub.json", repo.Read(".netanything/scrub.json").Replace("[\n", "[\n  { \"why\": \"x\", \"in\": [\"body\"], \"pattern\": \"\", \"replace\": \"\", \"step\": \"items\", \"incomparable\": true },\n"));
+        repo.Commit("hide the step that fails");
+
+        var (exitCode, output) = await repo.Run("body", "gate");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("scrub.json was changed after recording", output);
+    }
+
+    [Fact]
+    public async Task Gate_refuses_uncommitted_changes_to_the_recording_folder()
+    {
+        using var repo = new TargetRepo();
+        var (recordExit, recordOutput) = await repo.Run("", "record");
+        Assert.True(recordExit == 0, recordOutput);
+
+        var (exitCode, output) = await repo.Run("", "gate");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("uncommitted", output);
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_recording_made_again_on_the_changed_app()
+    {
+        using var repo = new TargetRepo();
+        await repo.RecordAndCommit();
+        repo.Git("switch", "-q", "-c", "upgrade");
+        repo.Write("app.txt", "upgraded");
+        repo.Commit("upgrade the app");
+        var (recordExit, recordOutput) = await repo.Run("status", "record");
+        Assert.True(recordExit == 0, recordOutput);
+        repo.Commit("record again");
+
+        var (exitCode, output) = await repo.Run("status", "gate");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("not part of main", output);
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_recording_committed_together_with_app_changes()
+    {
+        using var repo = new TargetRepo();
+        var (recordExit, recordOutput) = await repo.Run("", "record");
+        Assert.True(recordExit == 0, recordOutput);
+        repo.Write("app.txt", "changed in the same commit");
+        repo.Commit("record and change the app");
+
+        var (exitCode, output) = await repo.Run("", "gate");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("by itself", output);
+    }
+
+    [Fact]
+    public async Task Record_refuses_to_run_on_uncommitted_app_changes()
+    {
+        using var repo = new TargetRepo();
+        repo.Write("app.txt", "work in progress");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("uncommitted", output);
+    }
+
+    [Fact]
+    public async Task Gate_passes_on_an_upgrade_branch_when_behaviour_is_unchanged()
+    {
+        using var repo = new TargetRepo();
+        await repo.RecordAndCommit();
+        repo.Git("switch", "-q", "-c", "upgrade");
+        repo.Write("app.txt", "upgraded");
+        repo.Commit("upgrade the app");
+
+        var (exitCode, output) = await repo.Run("", "gate");
+
+        Assert.True(exitCode == 0, output);
+    }
+}

@@ -4,16 +4,37 @@ namespace NetAnything;
 
 public static class Cli
 {
-    /// <summary>Runs one command in <paramref name="directory"/> and returns the process exit code.</summary>
-    public static async Task<int> RunAsync(string[] args, TextWriter output, string directory)
+    /// <summary>
+    /// Runs one command in <paramref name="directory"/> and returns the process exit code.
+    /// <paramref name="appEnvironment"/> is added to the environment of the app the tool starts.
+    /// </summary>
+    public static async Task<int> RunAsync(
+        string[] args,
+        TextWriter output,
+        string directory,
+        IReadOnlyDictionary<string, string>? appEnvironment = null)
     {
-        switch (args.FirstOrDefault())
+        var workspace = new Workspace(directory);
+        try
         {
-            case "fixture" when args.Length == 2:
-                return await FixtureApp.RunAsync(args[1]);
-            default:
-                output.WriteLine("Usage: net-anything <record|gate|selftest>");
-                return 2;
+            switch (args.FirstOrDefault())
+            {
+                case "fixture" when args.Length == 2:
+                    return await FixtureApp.RunAsync(args[1]);
+                case "record" when args.Length == 1:
+                    return await Commands.RecordAsync(workspace, output, appEnvironment);
+                case "gate" when args.Length == 1:
+                    return await Commands.GateAsync(workspace, output, appEnvironment);
+                default:
+                    output.WriteLine("Usage: net-anything <record|gate|selftest>");
+                    return 2;
+            }
+        }
+        catch (ToolException error)
+        {
+            // Anything that stops a check from running is a failure, never a skip.
+            output.WriteLine($"FAIL: {error.Message}");
+            return 1;
         }
     }
 }

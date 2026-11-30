@@ -1,0 +1,90 @@
+namespace NetAnything;
+
+public static class Commands
+{
+    /// <summary>Runs the unchanged app twice, explains the noise between the runs, and writes a locked recording.</summary>
+    public static async Task<int> RecordAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment)
+    {
+        var first = await AppRun.ReplayAsync(workspace, appEnvironment);
+        var second = await AppRun.ReplayAsync(workspace, appEnvironment);
+
+        var failed = first.Concat(second).Where(response => response.Error is not null).ToList();
+        if (failed.Count > 0)
+        {
+            output.WriteLine("FAIL: these steps could not run, so there is no baseline:");
+            foreach (var response in failed.DistinctBy(response => response.StepId))
+            {
+                output.WriteLine($"  {response.StepId}: {response.Error}");
+            }
+
+            return 1;
+        }
+
+        var existing = workspace.ScrubRules;
+        var proposal = Behaviour.ProposeRules(first, second, existing);
+        ScrubRule[] rules = [.. existing, .. proposal.Rules];
+        if (proposal.UnexplainedSteps.Count > 0)
+        {
+            output.WriteLine("FAIL: two runs of the unchanged app differ and no rule explains it. Nothing was recorded.");
+            WriteDiffs(output, Behaviour.Diff(Behaviour.Views(first, rules), Behaviour.Views(second, rules)));
+            output.WriteLine($"Make the app deterministic, or add a rule with a reason to {Workspace.FolderName}/scrub.json.");
+            return 1;
+        }
+
+        workspace.Write("scrub.json", rules);
+        workspace.Write("recording.json", new Recording([.. Behaviour.Views(first, rules)]));
+        workspace.Write("lock.json", new Lock("", workspace.HashLockedFiles()));
+
+        output.WriteLine($"Recorded {first.Count} steps; two runs of the unchanged app match.");
+        foreach (var rule in proposal.Rules)
+        {
+            output.WriteLine($"  new scrub rule: {rule.Why}");
+        }
+
+        WriteIncomparable(output, rules);
+        output.WriteLine($"Commit {Workspace.FolderName}/ by itself before changing the app.");
+        return 0;
+    }
+
+    /// <summary>Passes only when every recorded step still gets the same answer.</summary>
+    public static async Task<int> GateAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment)
+    {
+        var recording = workspace.Recording;
+        var rules = workspace.ScrubRules;
+        var current = await AppRun.ReplayAsync(workspace, appEnvironment);
+        var diffs = Behaviour.Diff(recording.Steps, Behaviour.Views(current, rules));
+
+        var total = recording.Steps.Length;
+        output.WriteLine($"{total - diffs.Count(diff => recording.Steps.Any(step => step.Id == diff.StepId))}/{total} steps match.");
+        WriteIncomparable(output, rules);
+        if (diffs.Count == 0)
+        {
+            output.WriteLine("PASS");
+            return 0;
+        }
+
+        WriteDiffs(output, diffs);
+        output.WriteLine("FAIL");
+        return 1;
+    }
+
+    private static void WriteDiffs(TextWriter output, IReadOnlyList<StepDiff> diffs)
+    {
+        foreach (var diff in diffs)
+        {
+            output.WriteLine($"=== {diff.StepId}");
+            foreach (var line in diff.Lines)
+            {
+                output.WriteLine(line.Length > 400 ? line[..400] + " ..." : line);
+            }
+        }
+    }
+
+    private static void WriteIncomparable(TextWriter output, IReadOnlyList<ScrubRule> rules)
+    {
+        foreach (var rule in rules.Where(rule => rule.Incomparable))
+        {
+            output.WriteLine($"  not compared: body of step '{rule.Step}' ({rule.Why})");
+        }
+    }
+}
