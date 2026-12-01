@@ -229,8 +229,9 @@ public static partial class Behaviour
         return changed.Length > 0 ? changed : [.. expected.Select(line => " " + line)];
     }
 
-    // Developer exception page ("<div class="titleerror">Type: message</div>") or a plain-text dump ("Namespace.Type: message").
-    [GeneratedRegex(@"(?:class=""titleerror"">\s*|^)(?:[\w.]+\.)?(\w+(?:Exception|Error)):", RegexOptions.Multiline)]
+    // ASP.NET Core developer exception page ("<div class="titleerror">Type: message</div>"), the classic ASP.NET
+    // error page ("<b> Exception Details: </b>Namespace.Type: message") or a plain-text dump ("Namespace.Type: message").
+    [GeneratedRegex(@"(?:class=""titleerror"">\s*|Exception Details: </b>\s*|^)(?:[\w.]+\.)?(\w+(?:Exception|Error)):", RegexOptions.Multiline)]
     private static partial Regex ExceptionType();
 
     [GeneratedRegex(@"<[A-Z0-9-]+>")]
@@ -252,6 +253,10 @@ public static partial class Behaviour
             @"(name=""__RequestVerificationToken""[^>]*value="")[^""]+", "${1}<TOKEN>")),
         new(new ScrubRule("Anti-forgery cookie name ends in a hash of the app's folder path.", ["cookie"],
             @"^\.AspNetCore\.Antiforgery\.[\w-]+", ".AspNetCore.Antiforgery.<APP-PATH-HASH>"), Matches),
+        new(new ScrubRule("Web Forms view state and event validation: opaque, signed with a key that differs per machine.", ["body"],
+            @"(name=""__(?:VIEWSTATE|EVENTVALIDATION)""[^>]*value="")[^""]*", "${1}<STATE>"), Matches),
+        new(new ScrubRule("Classic ASP.NET session, anti-forgery and sign-in cookies: random or encrypted per response.", ["cookie"],
+            @"^(ASP\.NET_SessionId|__RequestVerificationToken[^=]*|\.ASPXAUTH|\.AspNet\.ApplicationCookie)=[^;]+", "${1}=<PROTECTED>")),
         new(new ScrubRule("Data-protected cookie value: random per response, key ring per machine.", ["cookie"],
             @"^([^=]+)=CfDJ8[\w-]+", "${1}=<PROTECTED>")),
         new(new ScrubRule("Cookie expiry is relative to the current date. Deletions (1970) are kept.", ["cookie"],

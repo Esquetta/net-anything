@@ -182,4 +182,31 @@ public class ComparisonTests
 
         Assert.Equal(["items"], proposal.UnexplainedSteps);
     }
+
+    [Fact]
+    public void The_exception_type_is_read_from_a_classic_asp_net_error_page()
+    {
+        const string page = "<h2> <i>{1}</i> </h2><b> Exception Details: </b>System.{0}: {1}<br><br>";
+
+        Assert.Empty(Diff(Html("boom", 500, string.Format(page, "InvalidOperationException", "first")), Html("boom", 500, string.Format(page, "InvalidOperationException", "second"))));
+        Assert.Contains("+exception-type: ArgumentException",
+            Assert.Single(Diff(Html("boom", 500, string.Format(page, "InvalidOperationException", "x")), Html("boom", 500, string.Format(page, "ArgumentException", "x")))).Lines);
+    }
+
+    [Fact]
+    public void Web_forms_state_fields_and_classic_session_cookies_are_explained_by_proposed_rules()
+    {
+        Response[] Run(string state, string session) =>
+        [
+            Html("form", 200,
+                $"<input type=\"hidden\" name=\"__VIEWSTATE\" id=\"__VIEWSTATE\" value=\"{state}\" /><input type=\"hidden\" name=\"__EVENTVALIDATION\" id=\"__EVENTVALIDATION\" value=\"{state}x\" /><p>Total 34.00</p>",
+                $"ASP.NET_SessionId={session}; path=/; HttpOnly", $"__RequestVerificationToken_L2FwcA2={state}; path=/; HttpOnly"),
+        ];
+
+        var proposal = Behaviour.ProposeRules(Run("/wEPDwUKLTk2", "kq1f4x"), Run("/wEPDwUJOTU4", "z9a2bb"), []);
+
+        Assert.Empty(proposal.UnexplainedSteps);
+        var rules = proposal.Rules.ToArray();
+        Assert.Single(Diff(Run("a", "b")[0], Html("form", 200, Run("c", "d")[0].Body!.Replace("34.00", "35.00"), [.. Run("c", "d")[0].SetCookies]), rules));
+    }
 }

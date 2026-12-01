@@ -107,7 +107,7 @@ public static class Commands
 
         var recording = workspace.Recording;
         var rules = workspace.ScrubRules;
-        var current = (await AppRun.ReplayAsync(workspace, appEnvironment, workspace.Outgoing)).Responses;
+        var current = (await AppRun.ReplayAsync(workspace, appEnvironment, workspace.Outgoing, changedApp: true)).Responses;
         var diffs = Behaviour.Diff(recording.Steps, Behaviour.Views(current, rules));
 
         var total = recording.Steps.Length;

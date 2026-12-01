@@ -320,4 +320,25 @@ public class RecordAndGateTests
         Assert.StartsWith("FAIL:", output);
         Assert.DoesNotContain("   at ", output);
     }
+
+    [Fact]
+    public async Task Gate_starts_the_changed_app_with_its_own_command_when_one_is_given()
+    {
+        using var repo = new TargetRepo();
+        // The original is started as before; the changed app has another command, here one that behaves differently.
+        repo.Write(".netanything/config.json", repo.Read(".netanything/config.json").Replace(
+            "\"baseUrl\"",
+            $"\"startAfter\": {{ \"command\": \"dotnet\", \"args\": [\"{typeof(Cli).Assembly.Location.Replace("\\", "/")}\", \"fixture\", \"{{baseUrl}}\"], \"environment\": {{ \"NETANYTHING_FIXTURE_VARIANT\": \"status\" }} }},\n  \"baseUrl\""));
+        repo.Commit("two start commands");
+        var recordOutput = new StringWriter();
+        Assert.True(await Cli.RunAsync(["record"], recordOutput, repo.Path) == 0, recordOutput.ToString());
+        repo.Commit("record behaviour");
+        var gateOutput = new StringWriter();
+
+        var exitCode = await Cli.RunAsync(["gate"], gateOutput, repo.Path);
+
+        Assert.Contains("status: 400", repo.Read(".netanything/recording.json"));
+        Assert.Equal(1, exitCode);
+        Assert.Contains("+status: 404", gateOutput.ToString());
+    }
 }

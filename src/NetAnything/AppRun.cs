@@ -19,13 +19,22 @@ public static partial class AppRun
         "x-frame-options", "content-security-policy", "strict-transport-security",
     ];
 
+    /// <param name="changedApp">True for a gate or probe run: the app is started with <c>startAfter</c> when the config has one.</param>
     /// <param name="storedAnswers">Answers the stand-ins serve; null makes them ask the real services and keep what they say.</param>
     public static async Task<RunResult> ReplayAsync(
         Workspace workspace,
         IReadOnlyDictionary<string, string>? appEnvironment,
-        IReadOnlyList<Exchange>? storedAnswers)
+        IReadOnlyList<Exchange>? storedAnswers,
+        bool changedApp = false)
     {
+        // A ported app (for example .NET Framework to .NET) is a different project with a different start command.
+        // Both commands are written before the change and locked with the recording.
         var config = workspace.Config;
+        if (changedApp && config.StartAfter is not null)
+        {
+            config = config with { Start = config.StartAfter };
+        }
+
         var requests = workspace.Requests;
         var databases = new Databases(config, appEnvironment, workspace.RepoDirectory);
         RequireNothingListening(config);

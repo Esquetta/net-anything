@@ -59,7 +59,7 @@ public static partial class Probe
             };
 
             async Task<IReadOnlyList<StepDiff>> DifferencesAsync() =>
-                Behaviour.Diff(recording.Steps, Behaviour.Views((await AppRun.ReplayAsync(copied, environment, copied.Outgoing)).Responses, copied.ScrubRules));
+                Behaviour.Diff(recording.Steps, Behaviour.Views((await AppRun.ReplayAsync(copied, environment, copied.Outgoing, changedApp: true)).Responses, copied.ScrubRules));
 
             var unchanged = await DifferencesAsync();
             if (unchanged.Count > 0)
@@ -151,7 +151,8 @@ public static partial class Probe
     // An absolute path into the working tree would make the copy start the unchanged code and write build output there.
     private static void RequireRelativeStart(Workspace workspace)
     {
-        var start = workspace.Config.Start;
+        // probe plants its changes in the app that a gate would start.
+        var start = workspace.Config.StartAfter ?? workspace.Config.Start;
         var root = Path.GetFullPath(workspace.RepoDirectory).Replace('\\', '/').TrimEnd('/');
         string[] parts = [start.Command, start.WorkingDirectory ?? "", .. start.Args ?? []];
         if (parts.Any(value => value.Replace('\\', '/').Contains(root, StringComparison.OrdinalIgnoreCase)))

@@ -19,6 +19,7 @@ public sealed record Config(
     string[]? Headers = null,
     DatabaseConfig[]? Databases = null,
     StartConfig? ResetDatabase = null,
+    StartConfig? StartAfter = null,
     StandInConfig[]? StandIns = null);
 
 public sealed record RequestStep(
