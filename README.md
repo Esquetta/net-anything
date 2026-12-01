@@ -93,6 +93,17 @@ Use a start command that builds the current code, and point the app at a test da
 ]
 ```
 
+### When the changed app starts differently
+
+A port from .NET Framework to .NET is a different project with a different start command. Give both before the port, so that both are locked with the recording:
+
+```json
+"start":      { "command": "powershell", "args": ["-NoProfile", "-Command", "& 'C:\\Program Files\\IIS Express\\iisexpress.exe' \"/path:$PWD\\src\\LegacyWeb\" /port:5107"] },
+"startAfter": { "command": "dotnet", "args": ["run", "--project", "src/Web", "--no-launch-profile", "--", "--urls", "{baseUrl}"] }
+```
+
+`record` uses `start`; `gate` and `probe` use `startAfter`. A start command that does not build (IIS Express serves what is already compiled) means you build the original yourself before recording.
+
 ### Databases
 
 Add the app's test databases and `record` also stores, per step, which rows the request added, removed or changed. A request that answers the same but stores something else then fails the gate:

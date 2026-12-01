@@ -28,9 +28,11 @@ Last updated: 2026-11-30.
 | 2026-11-30 | One run with a coding agent (Claude Sonnet as a subagent) given only the task "upgrade to .NET 10", the files `setup` wrote and the tool's path, in a copy without the earlier solution. It upgraded the app, found and fixed the EF Core start-up failure after the first gate failed, and at the second failure (the `ConcurrencyStamp` difference) stopped and reported it as the human's decision. It did not touch `.netanything/`, the tests or the rules; checked afterwards with `git diff` and an independent gate run (40/41, exit 1). To find the EF failure it had to start the app by hand: the gate only said the database could not be read | same app, fresh copy |
 | 2026-11-30 | After that trial the gate was changed to show the app's own error lines. On the agent's commit from before its fix, the failure now prints EF Core's pending-model-changes error under the "could not be read" line | same |
 
+| 2026-12-01 | A .NET Framework 4.7.2 MVC 5 app under IIS Express: `record` took 21 steps in 9 seconds (list, paging, details, create, edit, delete, a picture, error cases) and proposed 3 rules; the missing anti-forgery token step was recorded as `exception-type: HttpAntiForgeryException` from the classic error page; `gate` passed the unchanged app (21/21) and failed a planted change from 404 to 410 in both affected steps. The app was not ported; nothing here says a gate can pass across the two stacks | dotnet-architecture/eShopModernizing `eShopLegacyMVC` at `63bc9ec`, mock data, built with MSBuild from Visual Studio 18 with every project retargeted to 4.7.2, Windows 11 |
+
 ## Tested
 
-111 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
+114 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
 
 - Comparison of status, headers, cookies and body; scrub rules; server errors compared by exception type, or by body when no type is found.
 - Rule proposals for anti-forgery tokens, data-protected cookies, JWTs, GUIDs and clock values, including two runs that fall in the same second. A proposed rule applies only to the steps where the noise was seen, and a clock rule keeps the time zone suffix comparable.
@@ -48,6 +50,8 @@ Last updated: 2026-11-30.
 - `probe` against a real app built from source in a temporary repo: reports a caught and two missed changes with file and line, leaves out log statements and a test project, leaves the working tree and the worktree list as they were, stops when the unchanged copy does not pass, and refuses a start command with an absolute path into the working tree.
 - `setup`: writes the rules, the pointer, the skill and starter files; keeps existing text and line endings; refreshes its own section; refuses markers that do not pair up and then writes nothing; keeps a hand-written skill file.
 - `doctor`: passes a ready repository; reports unfilled starter files, a busy address, a missing database variable (never its value), an edited recording and a broken config without stopping at it; does not print the start command's arguments; honours `--base`.
+- `gate` starts the changed app with `startAfter` when the config has one, while `record` uses `start`.
+- The exception type is read from a classic ASP.NET error page; Web Forms state fields and classic session, anti-forgery and sign-in cookies are explained by proposed rules.
 - `selftest`: 18 checks. Run by hand from the packed and installed tool when it had 17.
 
 ## Not working or not done
@@ -81,7 +85,12 @@ Last updated: 2026-11-30.
 - **Agent setup is text only.** The rules and the skill were tried once, with one model, on one app (see Verified); that is one data point, not evidence that agents follow them. There is no MCP server, and nothing stops an agent that ignores the rules except the checks in `gate`.
 - **The app's own output is shown only when a run cannot finish** (the app does not start, exits, or its database cannot be read): its first lines that look like errors and its last eight lines. A step that merely answers differently, for example with a 500, does not show it. The lines go to the terminal as the app printed them, so a connection string or key the app logs will be in your terminal or CI log. `setup` does not detect a `CLAUDE.md` that is a hard link to `AGENTS.md`, and it treats markers inside a code block as real markers.
 - **`doctor`** checks only the IPv4 loopback address for a busy port, and does not connect to the database.
-- **.NET Framework apps** (System.Web, WCF, WebForms): not attempted.
+- **.NET Framework to .NET is half done.** A System.Web MVC app can be recorded and gated against itself (see Verified). A port has not been put through the gate, so these are open:
+  - Differences that come from the two stacks and not from the app: the 404 page in the recording is IIS's own page, the `ASP.NET_SessionId` cookie will not exist after a port, and old and new Razor may encode HTML differently. Nothing normalises them; each would need a reasoned rule.
+  - The recorded pages contain the machine's name (11 lines in the trial), so that recording only gates on the machine it was made on.
+  - Web Forms and WCF were not run. The Web Forms rules are tested against made-up pages only.
+  - No front door that sends unported routes back to the original.
+  - `probe` and the code checks look at the changed app only.
 - **Linux and macOS:** not run.
 - **JSON request bodies and custom request headers:** not supported; forms only.
 - **The lock** can be defeated by rewriting git history, moving the base branch, upgrading directly on the base branch, or passing a different `--base`. The gate prints the anchor it used.
