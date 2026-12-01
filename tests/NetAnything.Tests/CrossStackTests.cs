@@ -36,6 +36,8 @@ public class CrossStackTests
         Response Redirect(string body, string location) => Page(302, body, headers: new() { ["location"] = location });
 
         Assert.Empty(Diff(Redirect("<html><head><title>Object moved</title></head></html>", "/"), Redirect("", "/")));
+        // The content type describes the page that is not compared; a stack that sends no page sends no type.
+        Assert.Empty(Diff(Redirect("<html></html>", "/"), new Response("step", 302, new Dictionary<string, string> { ["location"] = "/" }, [], "")));
         Assert.Single(Diff(Redirect("", "/"), Redirect("", "/login")));
     }
 

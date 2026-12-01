@@ -20,7 +20,8 @@ public static partial class Behaviour
         // An error page the server made is compared by status alone when the config says so; an empty body counts
         // as one, because the new stack answers with nothing where the old one sent its own page.
         var serverMade = compare?.StatusOnlyServerPages == true && response.Status >= 400 && response.BodySha256 is null && CrossStack.IsServerMade(response.Body);
-        var ignoredHeaders = (compare?.IgnoreHeaders ?? []).Select(header => header.ToLowerInvariant()).Append(serverMade ? "content-type" : "").ToHashSet();
+        var bodyNotCompared = serverMade || response.Status is >= 300 and < 400;
+        var ignoredHeaders = (compare?.IgnoreHeaders ?? []).Select(header => header.ToLowerInvariant()).Append(bodyNotCompared ? "content-type" : "").ToHashSet();
         lines.AddRange(response.Headers.Where(h => !ignoredHeaders.Contains(h.Key)).OrderBy(h => h.Key, StringComparer.Ordinal).Select(h => $"{h.Key}: {Scrub(h.Value, "header", response, rules)}"));
         lines.AddRange(response.SetCookies.Select(c => "set-cookie: " + CrossStack.Cookie(Scrub(c, "cookie", response, rules))).Order(StringComparer.Ordinal));
 
