@@ -104,6 +104,22 @@ A port from .NET Framework to .NET is a different project with a different start
 
 `record` uses `start`; `gate` and `probe` use `startAfter`. A start command that does not build (IIS Express serves what is already compiled) means you build the original yourself before recording.
 
+Two web stacks write the same behaviour differently, so a port fails every step unless you say which differences are not behaviour. Two are always evened out: the order and letter case of cookie attributes, and the body of a redirect (its status and target are compared). The rest is off until you switch it on, before recording:
+
+```json
+"compare": {
+  "ignoreHeaders": ["cache-control", "pragma"],
+  "serverPages": "status-only",
+  "html": "structure"
+}
+```
+
+- `ignoreHeaders`: these response headers are not compared. `location` and `set-cookie` cannot be listed.
+- `serverPages: "status-only"`: an error whose recorded body is IIS's or ASP.NET's own error page, or empty, is compared by status code, and matches only an empty body afterwards. An error body your app wrote is still compared.
+- `html: "structure"`: HTML is parsed and compared node by node. Indentation, attribute order, the order of class names and the form of character references no longer matter; elements, attributes and their values, comments, text and visible spaces still do.
+
+Each option can hide a real change, which is why none is the default. They are locked with the recording, and every `gate` lists them under "not compared".
+
 ### Databases
 
 Add the app's test databases and `record` also stores, per step, which rows the request added, removed or changed. A request that answers the same but stores something else then fails the gate:

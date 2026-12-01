@@ -32,9 +32,11 @@ Last updated: 2026-11-30.
 
 | 2026-12-01 | A port put through the gate, and the gate did not pass. A coding agent (Claude Sonnet as a subagent) brought that repository's unfinished ASP.NET Core port (`eShopPorted`, targeting net461) to .NET 10 under the rules `setup` writes. It changed 17 files, all inside the ported app, left `.netanything/` alone, and stopped with the gate at 0 of 21 steps; an independent gate run gave the same. Every step differs in `cache-control` (the old stack adds `private`). 4 steps differ in headers or cookies only. The others also differ in what the server, not the app, produces: IIS's and ASP.NET's own error pages against empty bodies (9 steps), redirect bodies (3), Razor indentation and attribute order. Differences that are real behaviour: a missing anti-forgery token gives 400 where the original gave 500, `X-Frame-Options` is missing on three form pages, and client-side number validation attributes are gone from integer fields. The item data, the picture bytes, the redirects' targets and all other status codes matched | same repository, fresh copy |
 
+| 2026-12-01 | The same port, gated again after the comparison learned to tell spelling from behaviour (`compare` with `ignoreHeaders` for `cache-control` and `pragma`, `serverPages: "status-only"`, `html: "structure"`): 16 of 21 steps match. The 5 that fail carry the differences found by hand before and nothing else: the anti-forgery cookie has another name, a missing token gives 400 instead of 500, `X-Frame-Options` is missing on three form pages, number validation attributes are missing on integer fields, and an empty validation summary is rendered differently. The port was not changed to fix them, so a passing gate across the two stacks has still not been seen | same repository |
+
 ## Tested
 
-114 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
+146 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
 
 - Comparison of status, headers, cookies and body; scrub rules; server errors compared by exception type, or by body when no type is found.
 - Rule proposals for anti-forgery tokens, data-protected cookies, JWTs, GUIDs and clock values, including two runs that fall in the same second. A proposed rule applies only to the steps where the noise was seen, and a clock rule keeps the time zone suffix comparable.
@@ -53,6 +55,7 @@ Last updated: 2026-11-30.
 - `setup`: writes the rules, the pointer, the skill and starter files; keeps existing text and line endings; refreshes its own section; refuses markers that do not pair up and then writes nothing; keeps a hand-written skill file.
 - `doctor`: passes a ready repository; reports unfilled starter files, a busy address, a missing database variable (never its value), an edited recording and a broken config without stopping at it; does not print the start command's arguments; honours `--base`.
 - `gate` starts the changed app with `startAfter` when the config has one, while `record` uses `start`.
+- Cross-stack comparison: cookie attributes match whatever their order and case while a changed name, value, path or missing attribute differs; a redirect's body is not compared and its target is; a header is ignored only when named, and `location` and `set-cookie` cannot be; a recognised server error page matches an empty body only under `status-only`, an error body the app wrote does not, and a page that merely looks like the server's does not stand in for a recorded one; structural HTML comparison evens out indentation, attribute order, class order and character references, and still sees changed text, attributes, element order, table rows in fragments, template contents, comments, a lost doctype, visible spaces and non-breaking spaces; `gate` lists what is not compared and refuses a recording in another format.
 - The exception type is read from a classic ASP.NET error page; Web Forms state fields and classic session, anti-forgery and sign-in cookies are explained by proposed rules.
 - `selftest`: 18 checks. Run by hand from the packed and installed tool when it had 17.
 
@@ -87,9 +90,12 @@ Last updated: 2026-11-30.
 - **Agent setup is text only.** The rules and the skill were tried once, with one model, on one app (see Verified); that is one data point, not evidence that agents follow them. There is no MCP server, and nothing stops an agent that ignores the rules except the checks in `gate`.
 - **The app's own output is shown only when a run cannot finish** (the app does not start, exits, or its database cannot be read): its first lines that look like errors and its last eight lines. A step that merely answers differently, for example with a 500, does not show it. The lines go to the terminal as the app printed them, so a connection string or key the app logs will be in your terminal or CI log. `setup` does not detect a `CLAUDE.md` that is a hard link to `AGENTS.md`, and it treats markers inside a code block as real markers.
 - **`doctor`** checks only the IPv4 loopback address for a busy port, and does not connect to the database.
-- **.NET Framework to .NET does not work yet.** A System.Web MVC app can be recorded and gated against itself, but a port of it fails every step (see Verified):
-  - The gate compares what came over the wire, and the two stacks differ there even when the app behaves the same: cache headers, cookie attribute order, the server's own error and redirect pages, HTML indentation and attribute order. Nothing normalises them. Writing a reasoned rule for each is possible but was not tried, and with that many rules the gate would say little.
-  - Because every step fails, `probe` cannot run and the real differences (three were found by reading the output) are buried in the noise.
+- **.NET Framework to .NET is tried on one MVC app, and no port has passed yet.** With the `compare` options the gate separates the stacks' spelling from the app's behaviour (see Verified), but:
+  - Nobody has fixed the remaining differences and seen the gate pass, so `probe` has not run on a port either.
+  - The `compare` options trade strictness for usability. `html: "structure"` treats a line break between two inline elements as layout, drops nothing else on purpose, and relies on the HTML parser's error recovery for broken markup; a scrub placeholder such as `<GUID>` in text is parsed as a tag, the same on both sides. `serverPages` knows the English IIS and ASP.NET pages only. An ignored header is ignored on every step.
+  - With `html: "structure"` the check for recorded answers pasted into code sees parsed lines, so a pasted piece of raw HTML is less likely to be recognised.
+  - A classic error page with an exception type against a new, empty 500 still differs, and so does a sign-out: the old stack expires a cookie with a 1999 date, the new one with 1970, and only the 1970 form is kept apart from real expiry dates.
+  - When the config has `startAfter`, the original cannot be gated against itself; the two record runs are the only check of the baseline.
   - The recorded pages contain the machine's name (11 lines in the trial), so that recording only gates on the machine it was made on.
   - Web Forms and WCF were not run. The Web Forms rules are tested against made-up pages only.
   - No front door that sends unported routes back to the original.
