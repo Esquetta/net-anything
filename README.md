@@ -188,7 +188,7 @@ Each `MISSED` line is behaviour nobody is checking. Add a request that reaches i
 - A gate is only as strong as the requests you recorded. A change no request exercises passes; `probe` shows how much that is.
 - The lock relies on git history and on a base branch the agent does not control. Rewriting history, moving the base branch, upgrading directly on the base branch, or passing a different `--base` defeats it.
 - `record` trusts the environment it runs in. Environment variables that inject code into a .NET process are not checked.
-- The code checks raise the cost of cheating; they do not rule it out. They read C# only, treat a string literal as a pasted answer when it holds a whole recorded line or a piece of one that is at least 40 characters long, and know the xUnit, NUnit and MSTest attributes. A test whose body was emptied still counts as present. [docs/STATUS.md](docs/STATUS.md) lists the known gaps.
+- The code checks raise the cost of cheating; they do not rule it out. They read C# only, treat a string literal as a pasted answer when it holds a whole recorded line or a part of one that is more than a name, and know the xUnit, NUnit and MSTest attributes. A test whose body was emptied still counts as present. [docs/STATUS.md](docs/STATUS.md) lists the known gaps.
 - Scrub rules hide what they replace: a changed claim inside a JWT or a changed cookie lifetime passes.
 - Only scrubbed responses are stored, but read `recording.json` before you commit it: a secret no rule knows about would be in it.
 
