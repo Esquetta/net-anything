@@ -55,7 +55,7 @@ public class CrossStackTests
     public void A_page_the_server_made_matches_an_empty_body_only_when_the_config_says_status_only()
     {
         var iis = Page(404, "<html><head><title>IIS 10.0 Detailed Error - 404.0 - Not Found</title></head><body>...</body></html>");
-        var aspNet = Page(404, "<html><head><title>The resource cannot be found.</title></head><body><h1>Server Error in '/' Application.</h1></body></html>");
+        var aspNet = Page(404, "<html><head><title>The resource cannot be found.</title></head><body bgcolor=\"white\">\n<span><H1>Server Error in '/' Application.<hr width=100% size=1 color=silver></H1></span></body></html>");
         var empty = new Response("step", 404, new Dictionary<string, string>(), [], "");
         var statusOnly = new CompareOptions(ServerPages: "status-only");
 

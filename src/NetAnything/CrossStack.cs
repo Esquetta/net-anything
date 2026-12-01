@@ -170,7 +170,7 @@ public static partial class CrossStack
     // Text and attribute values are written so that they cannot be mistaken for a tag or for another attribute.
     private static string Escape(string text) => text.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
 
-    [GeneratedRegex(@"<title>IIS [\d.]+ Detailed Error|<h1>Server Error in '[^']*' Application\.")]
+    [GeneratedRegex(@"<title>IIS [\d.]+ Detailed Error|<h1>\s*Server Error in '[^']*' Application\.", RegexOptions.IgnoreCase)]
     private static partial Regex ServerPage();
 
     [GeneratedRegex(@"<!doctype|<html[\s>]", RegexOptions.IgnoreCase)]
