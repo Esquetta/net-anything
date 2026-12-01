@@ -8,7 +8,8 @@ public static partial class Behaviour
 {
     private const string ErrorPrefix = "ERROR ";
 
-    public static StepView View(Response response, IReadOnlyList<ScrubRule> rules, CompareOptions? compare = null)
+    /// <param name="current">True for the run being judged against a recording; see <see cref="CrossStack.IsServerMade"/>.</param>
+    public static StepView View(Response response, IReadOnlyList<ScrubRule> rules, CompareOptions? compare = null, bool current = false)
     {
         if (response.Error is not null)
         {
@@ -19,7 +20,7 @@ public static partial class Behaviour
         List<string> lines = response.StepId == Response.StartStep ? [] : [$"status: {response.Status}"];
         // An error page the server made is compared by status alone when the config says so; an empty body counts
         // as one, because the new stack answers with nothing where the old one sent its own page.
-        var serverMade = compare?.StatusOnlyServerPages == true && response.Status >= 400 && response.BodySha256 is null && CrossStack.IsServerMade(response.Body);
+        var serverMade = compare?.StatusOnlyServerPages == true && response.Status >= 400 && response.BodySha256 is null && CrossStack.IsServerMade(response.Body, current);
         var bodyNotCompared = serverMade || response.Status is >= 300 and < 400;
         var ignoredHeaders = (compare?.IgnoreHeaders ?? []).Select(header => header.ToLowerInvariant()).Append(bodyNotCompared ? "content-type" : "").ToHashSet();
         lines.AddRange(response.Headers.Where(h => !ignoredHeaders.Contains(h.Key)).OrderBy(h => h.Key, StringComparer.Ordinal).Select(h => $"{h.Key}: {Scrub(h.Value, "header", response, rules)}"));
@@ -127,8 +128,9 @@ public static partial class Behaviour
         return new RuleProposal(proposed, unexplained);
     }
 
-    public static IReadOnlyList<StepView> Views(IReadOnlyList<Response> responses, IReadOnlyList<ScrubRule> rules, CompareOptions? compare = null) =>
-        [.. responses.Select(response => View(response, rules, compare))];
+    /// <param name="current">True for the run being judged against a recording; see <see cref="CrossStack.IsServerMade"/>.</param>
+    public static IReadOnlyList<StepView> Views(IReadOnlyList<Response> responses, IReadOnlyList<ScrubRule> rules, CompareOptions? compare = null, bool current = false) =>
+        [.. responses.Select(response => View(response, rules, compare, current))];
 
 /// <summary>
     /// Rules for database columns that hold the clock. Each rule names one table and column, so that other

@@ -113,7 +113,7 @@ public static class Commands
 
         var rules = workspace.ScrubRules;
         var current = (await AppRun.ReplayAsync(workspace, appEnvironment, workspace.Outgoing, changedApp: true)).Responses;
-        var diffs = Behaviour.Diff(recording.Steps, Behaviour.Views(current, rules, compare));
+        var diffs = Behaviour.Diff(recording.Steps, Behaviour.Views(current, rules, compare, current: true));
 
         var total = recording.Steps.Length;
         output.WriteLine($"{total - diffs.Count(diff => recording.Steps.Any(step => step.Id == diff.StepId))}/{total} steps match.");

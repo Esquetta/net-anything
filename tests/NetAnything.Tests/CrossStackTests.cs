@@ -66,6 +66,24 @@ public class CrossStackTests
     }
 
     [Fact]
+    public void A_page_that_only_looks_like_the_servers_does_not_stand_in_for_a_recorded_one()
+    {
+        var statusOnly = new CompareOptions(ServerPages: "status-only");
+        var recorded = Behaviour.View(new Response("step", 401, new Dictionary<string, string>(), [], ""), [], statusOnly);
+        var leaking = Behaviour.View(Page(401, "<h1>Server Error in '/' Application.</h1><p>card 4111 1111 1111 1111</p>"), [], statusOnly, current: true);
+
+        Assert.Single(Behaviour.Diff([recorded], [leaking]));
+    }
+
+    [Theory]
+    [InlineData("location")]
+    [InlineData("Set-Cookie")]
+    public void A_config_cannot_switch_off_a_header_the_comparison_depends_on(string header)
+    {
+        Assert.Throws<ToolException>(() => new CompareOptions(IgnoreHeaders: [header]).Validate());
+    }
+
+    [Fact]
     public void An_error_body_the_app_wrote_is_still_compared_under_status_only()
     {
         var statusOnly = new CompareOptions(ServerPages: "status-only");
@@ -93,6 +111,15 @@ public class CrossStackTests
     [InlineData("<ul><li>one</li><li>two</li></ul>", "<ul><li>two</li><li>one</li></ul>")]
     [InlineData("<pre>a\n  b</pre>", "<pre>a\nb</pre>")]
     [InlineData("<p>a b</p>", "<p>ab</p>")]
+    [InlineData("<tr data-id=\"5\"><td>A</td><td>B</td></tr>", "<tr data-id=\"6\"><td>AB</td></tr>")]
+    [InlineData("<template><p>one</p></template>", "<template><p>two</p></template>")]
+    [InlineData("<span>1</span> <span>000</span>", "<span>1</span><span>000</span>")]
+    [InlineData("<b>Total:</b> 5", "<b>Total:</b>5")]
+    [InlineData("<td>&nbsp;</td>", "<td></td>")]
+    [InlineData("<!-- ko if: isAdmin --><p>x</p>", "<!-- ko if: true --><p>x</p>")]
+    [InlineData("<!DOCTYPE html><html><body><p>x</p></body></html>", "<html><body><p>x</p></body></html>")]
+    [InlineData("<p title='x&quot; type=&quot;y'>z</p>", "<p title=\"x\" type=\"y\">z</p>")]
+    [InlineData("<p>&lt;b&gt;bold&lt;/b&gt;</p>", "<p><b>bold</b></p>")]
     public void Structural_html_comparison_still_sees_real_changes(string old, string now)
     {
         Assert.Single(Diff(Page(200, old), Page(200, now), new CompareOptions(Html: "structure")));
@@ -142,12 +169,12 @@ public class CrossStackTests
     {
         using var repo = new TargetRepo();
         await repo.RecordAndCommit();
-        repo.Write(".netanything/recording.json", repo.Read(".netanything/recording.json").Replace("\"format\": 2", "\"format\": 1"));
+        repo.Write(".netanything/recording.json", repo.Read(".netanything/recording.json").Replace("\"format\": 3", "\"format\": 2"));
         repo.Commit("an old recording");
 
         var (exitCode, output) = await repo.Run("", "gate");
 
         Assert.Equal(1, exitCode);
-        Assert.Contains("older version", output);
+        Assert.Contains("another version", output);
     }
 }

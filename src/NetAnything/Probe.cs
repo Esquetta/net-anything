@@ -50,6 +50,7 @@ public static partial class Probe
             // Everything, the recording included, comes from the commit that was copied.
             var copied = new Workspace(copy);
             var recording = copied.Recording;
+            copied.Config.Compare?.Validate();
             // Build servers started from the copy would keep its files open after the run.
             var environment = new Dictionary<string, string>(appEnvironment ?? new Dictionary<string, string>())
             {
@@ -59,7 +60,7 @@ public static partial class Probe
             };
 
             async Task<IReadOnlyList<StepDiff>> DifferencesAsync() =>
-                Behaviour.Diff(recording.Steps, Behaviour.Views((await AppRun.ReplayAsync(copied, environment, copied.Outgoing, changedApp: true)).Responses, copied.ScrubRules, copied.Config.Compare));
+                Behaviour.Diff(recording.Steps, Behaviour.Views((await AppRun.ReplayAsync(copied, environment, copied.Outgoing, changedApp: true)).Responses, copied.ScrubRules, copied.Config.Compare, current: true));
 
             var unchanged = await DifferencesAsync();
             if (unchanged.Count > 0)

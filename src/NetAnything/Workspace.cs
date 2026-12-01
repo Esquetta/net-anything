@@ -34,7 +34,7 @@ public sealed record RequestStep(
 /// <param name="Format">Version of the comparable form the steps are stored in; a recording in another form cannot be gated.</param>
 public sealed record Recording(StepView[] Steps, int Format = 0)
 {
-    public const int CurrentFormat = 2;
+    public const int CurrentFormat = 3;
 }
 
 public sealed record Lock(string BaseCommit, SortedDictionary<string, string> Files);
@@ -97,7 +97,7 @@ public sealed class Workspace(string repoDirectory)
 
     public Recording Recording => Read<Recording>("recording.json") is { Format: Recording.CurrentFormat } recording
         ? recording
-        : throw new ToolException($"{FolderName}/recording.json was made by an older version of the tool, which compared responses differently. Record again on the original code.");
+        : throw new ToolException($"{FolderName}/recording.json was made by another version of the tool, which compared responses differently. Record again on the original code.");
 
     /// <summary>Stored answers of the services the app calls; empty when the app calls none.</summary>
     public Exchange[] Outgoing => Exists("outgoing.json") ? Read<Exchange[]>("outgoing.json") : [];

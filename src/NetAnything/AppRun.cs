@@ -280,7 +280,8 @@ public static partial class AppRun
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) };
         client.DefaultRequestHeaders.Add("Accept", "text/html,application/json,*/*");
 
-        var headers = config.Headers ?? DefaultHeaders;
+        // Where a redirect goes is always compared, whatever list of headers the config gives.
+        string[] headers = [.. (config.Headers ?? DefaultHeaders).Union(["location"], StringComparer.OrdinalIgnoreCase)];
         var bodies = new Dictionary<string, string>();
         var captured = new Dictionary<string, string>();
         var responses = new List<Response>();

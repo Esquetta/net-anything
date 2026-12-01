@@ -57,6 +57,7 @@ public static partial class Doctor
                 throw new ToolException($"{{standIn:{unknown}}} is used but no stand-in of that name is listed.");
             }
 
+            loaded.Compare?.Validate();
             config = loaded;
             // The arguments are not printed: they can hold a connection string or a key.
             return $"starts '{loaded.Start.Command}' with {(loaded.Start.Args ?? []).Length} arguments";
