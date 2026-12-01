@@ -59,7 +59,7 @@ public static partial class Probe
             };
 
             async Task<IReadOnlyList<StepDiff>> DifferencesAsync() =>
-                Behaviour.Diff(recording.Steps, Behaviour.Views((await AppRun.ReplayAsync(copied, environment, copied.Outgoing, changedApp: true)).Responses, copied.ScrubRules));
+                Behaviour.Diff(recording.Steps, Behaviour.Views((await AppRun.ReplayAsync(copied, environment, copied.Outgoing, changedApp: true)).Responses, copied.ScrubRules, copied.Config.Compare));
 
             var unchanged = await DifferencesAsync();
             if (unchanged.Count > 0)

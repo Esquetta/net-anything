@@ -8,7 +8,7 @@ public static partial class Behaviour
 {
     private const string ErrorPrefix = "ERROR ";
 
-    public static StepView View(Response response, IReadOnlyList<ScrubRule> rules)
+    public static StepView View(Response response, IReadOnlyList<ScrubRule> rules, CompareOptions? compare = null)
     {
         if (response.Error is not null)
         {
@@ -17,8 +17,12 @@ public static partial class Behaviour
 
         // The starting data is not a response; it has no status of its own.
         List<string> lines = response.StepId == Response.StartStep ? [] : [$"status: {response.Status}"];
-        lines.AddRange(response.Headers.OrderBy(h => h.Key, StringComparer.Ordinal).Select(h => $"{h.Key}: {Scrub(h.Value, "header", response, rules)}"));
-        lines.AddRange(response.SetCookies.Select(c => "set-cookie: " + Scrub(c, "cookie", response, rules)).Order(StringComparer.Ordinal));
+        // An error page the server made is compared by status alone when the config says so; an empty body counts
+        // as one, because the new stack answers with nothing where the old one sent its own page.
+        var serverMade = compare?.StatusOnlyServerPages == true && response.Status >= 400 && response.BodySha256 is null && CrossStack.IsServerMade(response.Body);
+        var ignoredHeaders = (compare?.IgnoreHeaders ?? []).Select(header => header.ToLowerInvariant()).Append(serverMade ? "content-type" : "").ToHashSet();
+        lines.AddRange(response.Headers.Where(h => !ignoredHeaders.Contains(h.Key)).OrderBy(h => h.Key, StringComparer.Ordinal).Select(h => $"{h.Key}: {Scrub(h.Value, "header", response, rules)}"));
+        lines.AddRange(response.SetCookies.Select(c => "set-cookie: " + CrossStack.Cookie(Scrub(c, "cookie", response, rules))).Order(StringComparer.Ordinal));
 
         lines.AddRange((response.Database ?? []).Select(change => "database: " + Scrub(change, "database", response, rules)).Order(StringComparer.Ordinal));
         // Calls stay in the order they were made: capture before confirm is not the same as confirm before capture.
@@ -35,13 +39,23 @@ public static partial class Behaviour
         {
             lines.Add($"body: <INCOMPARABLE: {incomparable.Why}>");
         }
+        else if (response.Status is >= 300 and < 400)
+        {
+            // What a redirect says is its target; no client reads the page that comes with it.
+        }
+        else if (serverMade)
+        {
+            lines.Add("body: <A PAGE THE SERVER MADE, OR NONE>");
+        }
         else if (response.BodySha256 is not null)
         {
             lines.Add($"body-sha256: {response.BodySha256}");
         }
         else if (response.StepId != Response.StartStep)
         {
-            lines.AddRange(Scrub(response.Body ?? "", "body", response, rules).ReplaceLineEndings("\n").Split('\n'));
+            var body = Scrub(response.Body ?? "", "body", response, rules);
+            var isHtml = response.Headers.GetValueOrDefault("content-type", "").Contains("html", StringComparison.OrdinalIgnoreCase);
+            lines.AddRange(compare?.HtmlByStructure == true && isHtml ? CrossStack.HtmlStructure(body) : body.ReplaceLineEndings("\n").Split('\n'));
         }
 
         return new StepView(response.StepId, [.. lines]);
@@ -81,7 +95,7 @@ public static partial class Behaviour
     /// A rule is proposed only for the steps where it removes a difference, or where it guards against
     /// noise that two runs made seconds apart cannot show (see <see cref="CatalogueRule.AlsoWhen"/>).
     /// </summary>
-    public static RuleProposal ProposeRules(IReadOnlyList<Response> first, IReadOnlyList<Response> second, IReadOnlyList<ScrubRule> existing)
+    public static RuleProposal ProposeRules(IReadOnlyList<Response> first, IReadOnlyList<Response> second, IReadOnlyList<ScrubRule> existing, CompareOptions? compare = null)
     {
         var rules = existing.ToList();
         var proposed = new List<ScrubRule>();
@@ -92,7 +106,7 @@ public static partial class Behaviour
             ScrubRule[] withCandidate = [.. rules, candidate.Rule];
             var steps = first.Zip(second)
                 .Where(pair =>
-                    Differences(pair.First, pair.Second, withCandidate) < Differences(pair.First, pair.Second, rules)
+                    Differences(pair.First, pair.Second, withCandidate, compare) < Differences(pair.First, pair.Second, rules, compare)
                     || (candidate.AlsoWhen is not null && (candidate.AlsoWhen(candidate.Rule, pair.First) || candidate.AlsoWhen(candidate.Rule, pair.Second))))
                 .Select(pair => pair.First.StepId)
                 .ToArray();
@@ -108,12 +122,12 @@ public static partial class Behaviour
         rules.AddRange(clockColumns);
         proposed.AddRange(clockColumns);
 
-        var unexplained = Diff(Views(first, rules), Views(second, rules)).Select(diff => diff.StepId).ToList();
+        var unexplained = Diff(Views(first, rules, compare), Views(second, rules, compare)).Select(diff => diff.StepId).ToList();
         return new RuleProposal(proposed, unexplained);
     }
 
-    public static IReadOnlyList<StepView> Views(IReadOnlyList<Response> responses, IReadOnlyList<ScrubRule> rules) =>
-        [.. responses.Select(response => View(response, rules))];
+    public static IReadOnlyList<StepView> Views(IReadOnlyList<Response> responses, IReadOnlyList<ScrubRule> rules, CompareOptions? compare = null) =>
+        [.. responses.Select(response => View(response, rules, compare))];
 
 /// <summary>
     /// Rules for database columns that hold the clock. Each rule names one table and column, so that other
@@ -199,8 +213,8 @@ public static partial class Behaviour
         .Concat(rule.In.Contains("database") ? response.Database ?? [] : [])
         .Concat(rule.In.Contains("outgoing") ? response.Outgoing ?? [] : []);
 
-    private static int Differences(Response first, Response second, IReadOnlyList<ScrubRule> rules) =>
-        DifferingCharacters(View(first, rules).Lines, View(second, rules).Lines);
+    private static int Differences(Response first, Response second, IReadOnlyList<ScrubRule> rules, CompareOptions? compare) =>
+        DifferingCharacters(View(first, rules, compare).Lines, View(second, rules, compare).Lines);
 
     // How much of two views differs, so that a rule fixing one of two noisy values on a line still counts as progress.
     private static int DifferingCharacters(string[] first, string[] second)

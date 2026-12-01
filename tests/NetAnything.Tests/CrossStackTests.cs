@@ -1,0 +1,151 @@
+namespace NetAnything.Tests;
+
+/// <summary>
+/// Two web stacks write the same behaviour differently. Some of that is spelling and is always evened out;
+/// the rest is only ignored when the config says so before recording.
+/// </summary>
+public class CrossStackTests
+{
+    private static Response Page(int status, string body, string contentType = "text/html; charset=utf-8", string[]? cookies = null, Dictionary<string, string>? headers = null) =>
+        new("step", status, new Dictionary<string, string>(headers ?? []) { ["content-type"] = contentType }, cookies ?? [], body);
+
+    private static IReadOnlyList<StepDiff> Diff(Response recorded, Response current, CompareOptions? compare = null) =>
+        Behaviour.Diff([Behaviour.View(recorded, [], compare)], [Behaviour.View(current, [], compare)]);
+
+    [Fact]
+    public void Cookie_attributes_match_whatever_their_order_and_case()
+    {
+        Assert.Empty(Diff(
+            Page(200, "x", cookies: ["id=abc; path=/; HttpOnly; SameSite=Lax"]),
+            Page(200, "x", cookies: ["id=abc; path=/; samesite=lax; httponly"])));
+    }
+
+    [Theory]
+    [InlineData("id=xyz; path=/; HttpOnly; SameSite=Lax")]
+    [InlineData("id=abc; path=/; SameSite=Lax")]
+    [InlineData("id=abc; path=/admin; HttpOnly; SameSite=Lax")]
+    [InlineData("other=abc; path=/; HttpOnly; SameSite=Lax")]
+    public void A_cookie_that_really_changed_is_a_difference(string changed)
+    {
+        Assert.Single(Diff(Page(200, "x", cookies: ["id=abc; path=/; HttpOnly; SameSite=Lax"]), Page(200, "x", cookies: [changed])));
+    }
+
+    [Fact]
+    public void The_body_of_a_redirect_is_not_compared_but_its_target_is()
+    {
+        Response Redirect(string body, string location) => Page(302, body, headers: new() { ["location"] = location });
+
+        Assert.Empty(Diff(Redirect("<html><head><title>Object moved</title></head></html>", "/"), Redirect("", "/")));
+        Assert.Single(Diff(Redirect("", "/"), Redirect("", "/login")));
+    }
+
+    [Fact]
+    public void A_header_is_only_ignored_when_the_config_names_it()
+    {
+        var recorded = Page(200, "x", headers: new() { ["cache-control"] = "private" });
+        var current = Page(200, "x");
+
+        Assert.Single(Diff(recorded, current));
+        Assert.Empty(Diff(recorded, current, new CompareOptions(IgnoreHeaders: ["Cache-Control"])));
+    }
+
+    [Fact]
+    public void A_page_the_server_made_matches_an_empty_body_only_when_the_config_says_status_only()
+    {
+        var iis = Page(404, "<html><head><title>IIS 10.0 Detailed Error - 404.0 - Not Found</title></head><body>...</body></html>");
+        var aspNet = Page(404, "<html><head><title>The resource cannot be found.</title></head><body><h1>Server Error in '/' Application.</h1></body></html>");
+        var empty = new Response("step", 404, new Dictionary<string, string>(), [], "");
+        var statusOnly = new CompareOptions(ServerPages: "status-only");
+
+        Assert.Single(Diff(iis, empty));
+        Assert.Empty(Diff(iis, empty, statusOnly));
+        Assert.Empty(Diff(aspNet, empty, statusOnly));
+        Assert.Single(Diff(iis, empty with { Status = 410 }, statusOnly));
+    }
+
+    [Fact]
+    public void An_error_body_the_app_wrote_is_still_compared_under_status_only()
+    {
+        var statusOnly = new CompareOptions(ServerPages: "status-only");
+
+        Assert.Single(Diff(
+            Page(400, "{\"errors\":{\"Name\":[\"required\"]}}", "application/json"),
+            Page(400, "{\"errors\":{}}", "application/json"), statusOnly));
+        Assert.Single(Diff(Page(400, "{\"errors\":{\"Name\":[\"required\"]}}", "application/json"), new Response("step", 400, new Dictionary<string, string>(), [], ""), statusOnly));
+    }
+
+    [Fact]
+    public void Html_written_differently_matches_only_when_the_config_asks_for_structure()
+    {
+        const string old = "<div>\r\n    <table class=\"table striped\" id=\"items\">\r\n        <tr><td>It&#39;s a mug</td></tr>\r\n    </table>\r\n</div>";
+        const string now = "<div>\n<table id=\"items\" class=\"striped table\">\n<tr><td>It&#x27;s a mug</td></tr>\n</table>\n\n</div>";
+
+        Assert.Single(Diff(Page(200, old), Page(200, now)));
+        Assert.Empty(Diff(Page(200, old), Page(200, now), new CompareOptions(Html: "structure")));
+    }
+
+    [Theory]
+    [InlineData("<p class=\"a\">Total 34.00</p>", "<p class=\"a\">Total 35.00</p>")]
+    [InlineData("<input data-val=\"true\" data-val-number=\"must be a number\" name=\"Id\" />", "<input data-val=\"true\" name=\"Id\" />")]
+    [InlineData("<p class=\"a\">x</p>", "<p class=\"b\">x</p>")]
+    [InlineData("<ul><li>one</li><li>two</li></ul>", "<ul><li>two</li><li>one</li></ul>")]
+    [InlineData("<pre>a\n  b</pre>", "<pre>a\nb</pre>")]
+    [InlineData("<p>a b</p>", "<p>ab</p>")]
+    public void Structural_html_comparison_still_sees_real_changes(string old, string now)
+    {
+        Assert.Single(Diff(Page(200, old), Page(200, now), new CompareOptions(Html: "structure")));
+    }
+
+    [Fact]
+    public void Structural_comparison_leaves_bodies_that_are_not_html_alone()
+    {
+        var structure = new CompareOptions(Html: "structure");
+
+        Assert.Single(Diff(Page(200, "{ \"a\": 1 }", "application/json"), Page(200, "{\"a\":1}", "application/json"), structure));
+    }
+
+    [Fact]
+    public async Task Gate_lists_what_the_config_tells_it_not_to_compare()
+    {
+        using var repo = new TargetRepo();
+        repo.Write(".netanything/config.json", repo.Read(".netanything/config.json").Replace(
+            "\"baseUrl\"", "\"compare\": { \"ignoreHeaders\": [\"cache-control\"], \"serverPages\": \"status-only\", \"html\": \"structure\" },\n  \"baseUrl\""));
+        repo.Commit("cross-stack options");
+        await repo.RecordAndCommit();
+
+        var (exitCode, output) = await repo.Run("", "gate");
+
+        Assert.True(exitCode == 0, output);
+        Assert.Contains("not compared: the header cache-control", output);
+        Assert.Contains("not compared: the body of an error page the server made", output);
+        Assert.Contains("not compared: how HTML is written", output);
+    }
+
+    [Fact]
+    public async Task Gate_fails_a_changed_header_that_is_not_on_the_ignore_list()
+    {
+        using var repo = new TargetRepo();
+        repo.Write(".netanything/config.json", repo.Read(".netanything/config.json").Replace(
+            "\"baseUrl\"", "\"compare\": { \"ignoreHeaders\": [\"pragma\"] },\n  \"baseUrl\""));
+        repo.Commit("ignore another header");
+        await repo.RecordAndCommit();
+
+        var (exitCode, _) = await repo.Run("header", "gate");
+
+        Assert.Equal(1, exitCode);
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_recording_made_before_the_comparison_changed()
+    {
+        using var repo = new TargetRepo();
+        await repo.RecordAndCommit();
+        repo.Write(".netanything/recording.json", repo.Read(".netanything/recording.json").Replace("\"format\": 2", "\"format\": 1"));
+        repo.Commit("an old recording");
+
+        var (exitCode, output) = await repo.Run("", "gate");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("older version", output);
+    }
+}

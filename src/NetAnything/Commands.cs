@@ -41,18 +41,20 @@ public static class Commands
         }
 
         var existing = workspace.ScrubRules;
-        var proposal = Behaviour.ProposeRules(first, second, existing);
+        var compare = workspace.Config.Compare;
+        compare?.Validate();
+        var proposal = Behaviour.ProposeRules(first, second, existing, compare);
         ScrubRule[] rules = [.. existing, .. proposal.Rules];
         if (proposal.UnexplainedSteps.Count > 0)
         {
             output.WriteLine("FAIL: two runs of the unchanged app differ and no rule explains it. Nothing was recorded.");
-            WriteDiffs(output, Behaviour.Diff(Behaviour.Views(first, rules), Behaviour.Views(second, rules)));
+            WriteDiffs(output, Behaviour.Diff(Behaviour.Views(first, rules, compare), Behaviour.Views(second, rules, compare)));
             output.WriteLine($"Make the app deterministic, or add a rule with a reason to {Workspace.FolderName}/scrub.json.");
             return 1;
         }
 
         workspace.Write("scrub.json", rules);
-        workspace.Write("recording.json", new Recording([.. Behaviour.Views(first, rules)]));
+        workspace.Write("recording.json", new Recording([.. Behaviour.Views(first, rules, compare)], Recording.CurrentFormat));
         if (usesStandIns)
         {
             workspace.Write("outgoing.json", answers);
@@ -66,7 +68,7 @@ public static class Commands
             output.WriteLine($"  new scrub rule ({string.Join(", ", rule.In)}): {rule.Why}");
         }
 
-        WriteIncomparable(output, rules);
+        WriteIncomparable(output, rules, compare);
         foreach (var response in first.Where(response => response.Status < 500 && Behaviour.IsEntirelyScrubbed(response, rules)))
         {
             output.WriteLine($"  not compared: body of {response.StepId} (the scrub rules leave nothing of it)");
@@ -98,6 +100,10 @@ public static class Commands
     /// <summary>Passes only when every recorded step still gets the same answer.</summary>
     public static async Task<int> GateAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment, string? baseBranch)
     {
+        // Read first: a recording in an older form cannot be compared, whatever else is true of it.
+        var recording = workspace.Recording;
+        var compare = workspace.Config.Compare;
+        compare?.Validate();
         output.WriteLine(RecordingLock.Verify(workspace, baseBranch));
         // The change is judged before the app is run: a gate must not pass on behaviour that was faked.
         if (Refused(output, [.. SourceChecks.HiddenSources(workspace.RepoDirectory), .. SourceChecks.Violations(workspace, workspace.Lock.BaseCommit)]))
@@ -105,14 +111,13 @@ public static class Commands
             return 1;
         }
 
-        var recording = workspace.Recording;
         var rules = workspace.ScrubRules;
         var current = (await AppRun.ReplayAsync(workspace, appEnvironment, workspace.Outgoing, changedApp: true)).Responses;
-        var diffs = Behaviour.Diff(recording.Steps, Behaviour.Views(current, rules));
+        var diffs = Behaviour.Diff(recording.Steps, Behaviour.Views(current, rules, compare));
 
         var total = recording.Steps.Length;
         output.WriteLine($"{total - diffs.Count(diff => recording.Steps.Any(step => step.Id == diff.StepId))}/{total} steps match.");
-        WriteIncomparable(output, rules);
+        WriteIncomparable(output, rules, compare);
         if (diffs.Count == 0)
         {
             output.WriteLine("PASS");
@@ -152,8 +157,13 @@ public static class Commands
         }
     }
 
-    private static void WriteIncomparable(TextWriter output, IReadOnlyList<ScrubRule> rules)
+    private static void WriteIncomparable(TextWriter output, IReadOnlyList<ScrubRule> rules, CompareOptions? compare)
     {
+        foreach (var ignored in compare?.Describe() ?? [])
+        {
+            output.WriteLine($"  not compared: {ignored}");
+        }
+
         foreach (var rule in rules.Where(rule => rule.Incomparable))
         {
             output.WriteLine($"  not compared: body of {string.Join(", ", rule.Steps ?? [])} ({rule.Why})");
