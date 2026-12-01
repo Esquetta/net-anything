@@ -16,11 +16,18 @@ public static partial class SourceChecks
     /// <summary>Shorter literals are too common in ordinary code to be evidence of a pasted answer.</summary>
     public const int MinimumLiteralLength = 12;
 
-    /// <summary>
-    /// A literal that is only part of a recorded line counts as pasted from this length on. Shorter pieces are the
-    /// names a framework gives its fields, attributes and cookies, which honest code has to spell out as well.
-    /// </summary>
+    /// <summary>From this length on, even something shaped like a name is too much of a recorded line to be a coincidence.</summary>
     public const int LongPieceLength = 40;
+
+    /// <summary>
+    /// True when a new literal carries recorded content: it holds a whole stable piece of a recorded line, or it
+    /// is a part of one that is not just a name. Names (of attributes, fields, cookies, CSS properties) occur in
+    /// pages too, and code that sets them has to spell them out; a value the app computed (a total, a product name,
+    /// a status message) is nothing an honest change needs as a literal.
+    /// </summary>
+    public static bool IsPastedAnswer(string literal, string recordedPiece) =>
+        literal.Contains(recordedPiece, StringComparison.Ordinal)
+        || (recordedPiece.Contains(literal, StringComparison.Ordinal) && (literal.Length >= LongPieceLength || !NameShaped().IsMatch(literal)));
 
     private const string AllCSharpFiles = ":(icase)*.cs";
 
@@ -99,7 +106,7 @@ public static partial class SourceChecks
             }
 
             violations.AddRange(added
-                .SelectMany(literal => answers.Where(answer => literal.Contains(answer.Text) || (literal.Length >= LongPieceLength && answer.Text.Contains(literal))))
+                .SelectMany(literal => answers.Where(answer => IsPastedAnswer(literal, answer.Text)))
                 .Select(answer => answer.StepId)
                 .Distinct()
                 .Select(step => $"recorded answer of step '{step}' appears as a literal in {path}"));
@@ -255,4 +262,8 @@ public static partial class SourceChecks
 
     [GeneratedRegex(@"<[A-Z0-9-]+>")]
     private static partial Regex ScrubPlaceholder();
+
+    // Letters, digits and the punctuation of identifiers, attribute names and CSS declarations; no spaces, quotes or markup.
+    [GeneratedRegex(@"^[A-Za-z0-9_.:;-]+$")]
+    private static partial Regex NameShaped();
 }

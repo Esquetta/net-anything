@@ -166,7 +166,7 @@ public static class Commands
 
         foreach (var rule in rules.Where(rule => rule.Incomparable))
         {
-            output.WriteLine($"  not compared: body of {string.Join(", ", rule.Steps ?? [])} ({rule.Why})");
+            output.WriteLine($"  not compared: body of {string.Join(", ", rule.Steps ?? [])}, and its exception type and content type if it is an error ({rule.Why})");
         }
     }
 }

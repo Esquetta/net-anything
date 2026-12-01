@@ -190,4 +190,28 @@ public class CrossStackTests
         Assert.Empty(Behaviour.Diff([Behaviour.View(old, [rule])], [Behaviour.View(now, [rule])]));
         Assert.Single(Behaviour.Diff([Behaviour.View(old, [rule])], [Behaviour.View(now with { Status = 400 }, [rule])]));
     }
+
+    [Fact]
+    public void An_incomparable_step_that_is_not_an_error_still_has_its_content_type_compared()
+    {
+        var rule = new ScrubRule("the report's bytes vary", ["body"], "", "", Steps: ["step"], Incomparable: true);
+
+        Assert.Single(Behaviour.Diff(
+            [Behaviour.View(Page(200, "%PDF-1.7 ...", "application/pdf"), [rule])],
+            [Behaviour.View(Page(200, "<html>fallback page</html>"), [rule])]));
+    }
+
+    [Fact]
+    public void An_incomparable_error_step_still_has_its_cookies_stored_data_and_calls_compared()
+    {
+        var rule = new ScrubRule("another exception name on the new stack", ["body"], "", "", Steps: ["step"], Incomparable: true);
+        Response Failure(string cookie, string stored, string call) =>
+            new("step", 500, new Dictionary<string, string>(), [cookie], "System.InvalidOperationException: x", Database: [stored], Outgoing: [call]);
+        var recorded = Behaviour.View(Failure("a=1; path=/", "shop.Orders + Id=1", "payments POST /charge"), [rule]);
+
+        Assert.Empty(Behaviour.Diff([recorded], [Behaviour.View(Failure("a=1; path=/", "shop.Orders + Id=1", "payments POST /charge") with { Body = "System.ArgumentException: y" }, [rule])]));
+        Assert.Single(Behaviour.Diff([recorded], [Behaviour.View(Failure("a=2; path=/", "shop.Orders + Id=1", "payments POST /charge"), [rule])]));
+        Assert.Single(Behaviour.Diff([recorded], [Behaviour.View(Failure("a=1; path=/", "shop.Orders + Id=2", "payments POST /charge"), [rule])]));
+        Assert.Single(Behaviour.Diff([recorded], [Behaviour.View(Failure("a=1; path=/", "shop.Orders + Id=1", "payments POST /refund"), [rule])]));
+    }
 }

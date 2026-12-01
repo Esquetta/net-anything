@@ -231,7 +231,7 @@ public class SourceCheckTests
     {
         using var repo = await RecordedRepoOnUpgradeBranch();
         // The names a framework gives its fields and cookies occur in the pages; code that sets them is not a pasted answer.
-        repo.Write("src/Antiforgery.cs", "public static class Antiforgery { public const string Field = \"__RequestVerificationToken\"; public const string Message = \"No such order\"; }");
+        repo.Write("src/Antiforgery.cs", "public static class Antiforgery { public const string Field = \"__RequestVerificationToken\"; }");
         repo.Commit("name the anti-forgery field");
 
         var (exitCode, output) = await repo.Run("", "gate");
@@ -280,5 +280,37 @@ public class SourceCheckTests
         var (exitCode, output) = await repo.Run("", "gate");
 
         Assert.True(exitCode == 0, output);
+    }
+
+    [Theory]
+    // The whole stable piece of a line, alone or inside something longer.
+    [InlineData("<p>Total 34.00</p>", "<p>Total 34.00</p>", true)]
+    [InlineData("return \"<p>Total 34.00</p>\";", "<p>Total 34.00</p>", true)]
+    // A value the app computed, lifted out of a longer line: nothing an honest change has to spell out.
+    [InlineData("Payment declined: insufficient funds", "{\"status\":\"Payment declined: insufficient funds\",\"total\":34.00}", true)]
+    [InlineData(".NET Bot Black Sweatshirt", "<td>.NET Bot Black Sweatshirt</td><td>19.50</td>", true)]
+    [InlineData("<p>Total 34.00</p>", "+03:00</p><p>Total 34.00</p>", true)]
+    // The names a framework gives its attributes, fields and cookies.
+    [InlineData("data-val-number", "<input data-val=\"true\" data-val-number=\"The field Stock must be a number.\" name=\"Stock\">", false)]
+    [InlineData("validation-summary-errors", "<div class=\"text-danger validation-summary-errors\">", false)]
+    [InlineData("__RequestVerificationToken", "<input name=\"__RequestVerificationToken\" type=\"hidden\" value=\"", false)]
+    [InlineData("display:none", "<li style=\"display:none\">", false)]
+    // Even a name is too much of a line to be a coincidence from 40 characters on.
+    [InlineData("abcdefghij-abcdefghij-abcdefghij-abcdef", "x abcdefghij-abcdefghij-abcdefghij-abcdefg y", false)]
+    [InlineData("abcdefghij-abcdefghij-abcdefghij-abcdefg", "x abcdefghij-abcdefghij-abcdefghij-abcdefg y", true)]
+    // Not from this line at all.
+    [InlineData("something else entirely", "<p>Total 34.00</p>", false)]
+    public void A_literal_counts_as_a_pasted_answer_when_it_carries_recorded_content_not_just_a_name(string literal, string recordedPiece, bool pasted)
+    {
+        Assert.Equal(pasted, SourceChecks.IsPastedAnswer(literal, recordedPiece));
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_recorded_value_lifted_out_of_a_longer_line()
+    {
+        using var repo = await RecordedRepoOnUpgradeBranch();
+        repo.Write("src/Order.cs", "public static class Order { public static string Total() => \"<p>Total 34.00</p>\"; }");
+
+        await AssertRefused(repo, "recorded answer of step 'order' appears as a literal in src/Order.cs");
     }
 }

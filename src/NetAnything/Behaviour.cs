@@ -22,7 +22,10 @@ public static partial class Behaviour
         // as one, because the new stack answers with nothing where the old one sent its own page.
         var serverMade = compare?.StatusOnlyServerPages == true && response.Status >= 400 && response.BodySha256 is null && CrossStack.IsServerMade(response.Body, current);
         var incomparable = rules.FirstOrDefault(rule => rule.Incomparable && AppliesTo(rule, response));
-        var bodyNotCompared = serverMade || incomparable is not null || response.Status is >= 300 and < 400;
+        // The content type describes a body; it is left out only where the body itself is not compared because
+        // another stack would send none. An incomparable step that succeeds keeps it: a PDF that became an HTML page
+        // is a change even when the bytes cannot be compared.
+        var bodyNotCompared = serverMade || (incomparable is not null && response.Status >= 400) || response.Status is >= 300 and < 400;
         var ignoredHeaders = (compare?.IgnoreHeaders ?? []).Select(header => header.ToLowerInvariant()).Append(bodyNotCompared ? "content-type" : "").ToHashSet();
         lines.AddRange(response.Headers.Where(h => !ignoredHeaders.Contains(h.Key)).OrderBy(h => h.Key, StringComparer.Ordinal).Select(h => $"{h.Key}: {Scrub(h.Value, "header", response, rules)}"));
         lines.AddRange(response.SetCookies.Select(c => "set-cookie: " + CrossStack.Cookie(Scrub(c, "cookie", response, rules))).Order(StringComparer.Ordinal));
