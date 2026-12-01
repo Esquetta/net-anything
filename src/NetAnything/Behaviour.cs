@@ -21,7 +21,8 @@ public static partial class Behaviour
         // An error page the server made is compared by status alone when the config says so; an empty body counts
         // as one, because the new stack answers with nothing where the old one sent its own page.
         var serverMade = compare?.StatusOnlyServerPages == true && response.Status >= 400 && response.BodySha256 is null && CrossStack.IsServerMade(response.Body, current);
-        var bodyNotCompared = serverMade || response.Status is >= 300 and < 400;
+        var incomparable = rules.FirstOrDefault(rule => rule.Incomparable && AppliesTo(rule, response));
+        var bodyNotCompared = serverMade || incomparable is not null || response.Status is >= 300 and < 400;
         var ignoredHeaders = (compare?.IgnoreHeaders ?? []).Select(header => header.ToLowerInvariant()).Append(bodyNotCompared ? "content-type" : "").ToHashSet();
         lines.AddRange(response.Headers.Where(h => !ignoredHeaders.Contains(h.Key)).OrderBy(h => h.Key, StringComparer.Ordinal).Select(h => $"{h.Key}: {Scrub(h.Value, "header", response, rules)}"));
         lines.AddRange(response.SetCookies.Select(c => "set-cookie: " + CrossStack.Cookie(Scrub(c, "cookie", response, rules))).Order(StringComparer.Ordinal));
@@ -30,16 +31,17 @@ public static partial class Behaviour
         // Calls stay in the order they were made: capture before confirm is not the same as confirm before capture.
         lines.AddRange((response.Outgoing ?? []).Select(call => "outgoing: " + Scrub(call, "outgoing", response, rules)));
 
-        var incomparable = rules.FirstOrDefault(rule => rule.Incomparable && AppliesTo(rule, response));
         // Errors are compared by type; the message and the stack trace are not behaviour.
         var exceptionType = response.Status >= 500 ? ExceptionType().Match(response.Body ?? "") : Match.Empty;
-        if (exceptionType.Success)
+        if (incomparable is not null)
+        {
+            // A human's reasoned decision for this step comes first: it also covers an error whose type is named
+            // differently on another stack.
+            lines.Add($"body: <INCOMPARABLE: {incomparable.Why}>");
+        }
+        else if (exceptionType.Success)
         {
             lines.Add($"exception-type: {exceptionType.Groups[1].Value}");
-        }
-        else if (incomparable is not null)
-        {
-            lines.Add($"body: <INCOMPARABLE: {incomparable.Why}>");
         }
         else if (response.Status is >= 300 and < 400)
         {

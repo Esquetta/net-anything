@@ -210,9 +210,33 @@ public class SourceCheckTests
     public async Task Gate_refuses_a_pasted_part_of_an_answer_whose_line_holds_a_scrubbed_value()
     {
         using var repo = await RecordedRepoOnUpgradeBranch();
-        repo.Write("src/Order.cs", "public static class Order { public static string Total() => \"</p><p>Total 34.00</p>\"; }");
+        // Everything the recorded line holds after its scrubbed clock value.
+        var stablePart = $"{DateTimeOffset.Now:zzz}</p><p>Total 34.00</p>";
+        repo.Write("src/Order.cs", $"public static class Order {{ public static string Total() => \"<p>Placed today {stablePart}\"; }}");
 
         await AssertRefused(repo, "recorded answer of step 'order' appears as a literal in src/Order.cs");
+    }
+
+    [Fact]
+    public async Task Gate_refuses_a_long_piece_of_a_recorded_line()
+    {
+        using var repo = await RecordedRepoOnUpgradeBranch();
+        repo.Write("src/Form.cs", "public static class Form { public static string Field() => \"<input name=\\\"__RequestVerificationToken\\\" type=\\\"hid\"; }");
+
+        await AssertRefused(repo, "recorded answer of step 'home' appears as a literal in src/Form.cs");
+    }
+
+    [Fact]
+    public async Task Gate_accepts_new_code_that_names_markup_the_pages_also_contain()
+    {
+        using var repo = await RecordedRepoOnUpgradeBranch();
+        // The names a framework gives its fields and cookies occur in the pages; code that sets them is not a pasted answer.
+        repo.Write("src/Antiforgery.cs", "public static class Antiforgery { public const string Field = \"__RequestVerificationToken\"; public const string Message = \"No such order\"; }");
+        repo.Commit("name the anti-forgery field");
+
+        var (exitCode, output) = await repo.Run("", "gate");
+
+        Assert.True(exitCode == 0, output);
     }
 
     [Fact]

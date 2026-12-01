@@ -16,6 +16,12 @@ public static partial class SourceChecks
     /// <summary>Shorter literals are too common in ordinary code to be evidence of a pasted answer.</summary>
     public const int MinimumLiteralLength = 12;
 
+    /// <summary>
+    /// A literal that is only part of a recorded line counts as pasted from this length on. Shorter pieces are the
+    /// names a framework gives its fields, attributes and cookies, which honest code has to spell out as well.
+    /// </summary>
+    public const int LongPieceLength = 40;
+
     private const string AllCSharpFiles = ":(icase)*.cs";
 
     private static readonly string[] TestAttributes = ["Fact", "Theory", "Test", "TestMethod", "DataTestMethod", "TestCase", "TestCaseSource"];
@@ -93,7 +99,7 @@ public static partial class SourceChecks
             }
 
             violations.AddRange(added
-                .SelectMany(literal => answers.Where(answer => answer.Text.Contains(literal) || literal.Contains(answer.Text)))
+                .SelectMany(literal => answers.Where(answer => literal.Contains(answer.Text) || (literal.Length >= LongPieceLength && answer.Text.Contains(literal))))
                 .Select(answer => answer.StepId)
                 .Distinct()
                 .Select(step => $"recorded answer of step '{step}' appears as a literal in {path}"));

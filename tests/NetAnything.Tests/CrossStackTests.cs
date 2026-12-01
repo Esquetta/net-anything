@@ -169,12 +169,25 @@ public class CrossStackTests
     {
         using var repo = new TargetRepo();
         await repo.RecordAndCommit();
-        repo.Write(".netanything/recording.json", repo.Read(".netanything/recording.json").Replace("\"format\": 3", "\"format\": 2"));
+        repo.Write(".netanything/recording.json", System.Text.RegularExpressions.Regex.Replace(repo.Read(".netanything/recording.json"), "\"format\": \\d+", "\"format\": 1"));
         repo.Commit("an old recording");
 
         var (exitCode, output) = await repo.Run("", "gate");
 
         Assert.Equal(1, exitCode);
         Assert.Contains("another version", output);
+    }
+
+    [Fact]
+    public void A_step_marked_incomparable_is_compared_by_status_alone_even_when_it_is_an_error()
+    {
+        // The two stacks name the same failure differently; a human can accept that for one step, with a reason.
+        var rule = new ScrubRule("the anti-forgery exception has another name on the new stack", ["body"], "", "", Steps: ["step"], Incomparable: true);
+        var old = Page(500, "<b> Exception Details: </b>System.Web.Mvc.HttpAntiForgeryException: missing<br>");
+        var now = new Response("step", 500, new Dictionary<string, string>(), [], "Microsoft.AspNetCore.Antiforgery.AntiforgeryValidationException: missing");
+
+        Assert.Single(Behaviour.Diff([Behaviour.View(old, [])], [Behaviour.View(now, [])]));
+        Assert.Empty(Behaviour.Diff([Behaviour.View(old, [rule])], [Behaviour.View(now, [rule])]));
+        Assert.Single(Behaviour.Diff([Behaviour.View(old, [rule])], [Behaviour.View(now with { Status = 400 }, [rule])]));
     }
 }

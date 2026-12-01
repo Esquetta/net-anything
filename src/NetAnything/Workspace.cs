@@ -34,7 +34,7 @@ public sealed record RequestStep(
 /// <param name="Format">Version of the comparable form the steps are stored in; a recording in another form cannot be gated.</param>
 public sealed record Recording(StepView[] Steps, int Format = 0)
 {
-    public const int CurrentFormat = 3;
+    public const int CurrentFormat = 4;
 }
 
 public sealed record Lock(string BaseCommit, SortedDictionary<string, string> Files);
