@@ -11,6 +11,8 @@ internal static class Git
             WorkingDirectory = directory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            // Never the tool's own input: under 'mcp' that is the protocol stream, and a child holding it stalls the server.
+            RedirectStandardInput = true,
             StandardOutputEncoding = System.Text.Encoding.UTF8,
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -25,6 +27,7 @@ internal static class Git
             using var process = Process.Start(start)!;
             process.ErrorDataReceived += (_, _) => { };
             process.BeginErrorReadLine();
+            process.StandardInput.Close();
             var output = process.StandardOutput.ReadToEnd().Trim();
             process.WaitForExit();
             return (process.ExitCode, output);

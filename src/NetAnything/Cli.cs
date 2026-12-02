@@ -37,10 +37,12 @@ public static class Cli
                     return Doctor.Run(workspace, output, appEnvironment, baseBranch: null);
                 case "doctor" when args.Length == 3 && args[1] == "--base":
                     return Doctor.Run(workspace, output, appEnvironment, baseBranch: args[2]);
+                case "mcp" when args.Length == 1:
+                    return await McpServer.RunAsync();
                 case "selftest" when args.Length == 1:
                     return await Selftest.RunAsync(output);
                 default:
-                    output.WriteLine("Usage: net-anything setup | doctor [--base <branch>] | record | gate [--base <branch>] | probe [--max <n>] [--in <folder>] | selftest");
+                    output.WriteLine("Usage: net-anything setup | doctor [--base <branch>] | record | gate [--base <branch>] | probe [--max <n>] [--in <folder>] | selftest | mcp");
                     return 2;
             }
         }
