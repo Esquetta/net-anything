@@ -162,6 +162,9 @@ public static class FixtureApp
         });
 
         // Says back what it was sent, for requests that carry a body and headers of their own.
+        // A footer like many apps render: the name of the machine that served the page.
+        app.MapGet("/host", () => Results.Text($"Served by {Environment.MachineName}."));
+
         app.MapPost("/echo", async (HttpContext context) =>
         {
             using var reader = new StreamReader(context.Request.Body);

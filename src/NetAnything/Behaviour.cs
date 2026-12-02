@@ -206,15 +206,30 @@ public static partial class Behaviour
 
     private static string Scrub(string text, string where, Response response, IReadOnlyList<ScrubRule> rules) => rules
         .Where(rule => !rule.Incomparable && rule.In.Contains(where) && AppliesTo(rule, response))
-        .Aggregate(text, (current, rule) => Regex.Replace(current, rule.Pattern, rule.Replace));
+        .Aggregate(text, (current, rule) => Regex.Replace(current, Pattern(rule), rule.Replace));
+
+    /// <summary>
+    /// Stands for the name of the machine the tool runs on, so that a committed rule names no machine and scrubs
+    /// whichever one records or gates. A name of one or two characters is too likely to be ordinary text and matches nothing.
+    /// </summary>
+    public const string MachineNameToken = "{machineName}";
+
+    /// <summary>The machine name the token stands for. Tests set another one to act as a second machine.</summary>
+    internal static readonly AsyncLocal<string?> MachineNameOverride = new();
+
+    public static string MachineName => MachineNameOverride.Value ?? Environment.MachineName;
+
+    private static string Pattern(ScrubRule rule) =>
+        rule.Pattern.Replace(MachineNameToken, MachineName.Length >= 3 ? Regex.Escape(MachineName) : "(?!)", StringComparison.Ordinal);
 
     // A rule without steps applies everywhere, except an incomparable rule: that one must name its steps.
     private static bool AppliesTo(ScrubRule rule, Response response) =>
         rule.Steps is null ? !rule.Incomparable : rule.Steps.Contains(response.StepId);
 
     private static bool Matches(ScrubRule rule, Response response) =>
-        (rule.In.Contains("cookie") && response.SetCookies.Any(cookie => Regex.IsMatch(cookie, rule.Pattern)))
-        || Texts(rule, response).Any(text => Regex.IsMatch(text, rule.Pattern));
+        (rule.In.Contains("cookie") && response.SetCookies.Any(cookie => Regex.IsMatch(cookie, Pattern(rule))))
+        || (rule.In.Contains("header") && response.Headers.Values.Any(value => Regex.IsMatch(value, Pattern(rule))))
+        || Texts(rule, response).Any(text => Regex.IsMatch(text, Pattern(rule)));
 
     private static IEnumerable<string> Texts(ScrubRule rule, Response response) =>
         (rule.In.Contains("body") && response.Body is not null ? [response.Body] : Array.Empty<string>())
@@ -261,7 +276,7 @@ public static partial class Behaviour
 
     // Two runs seconds apart can render the same clock value; a value within a day of now is still the clock.
     private static bool ShowsTheClock(ScrubRule rule, Response response) =>
-        Texts(rule, response).SelectMany(text => Regex.Matches(text, rule.Pattern)).Any(match =>
+        Texts(rule, response).SelectMany(text => Regex.Matches(text, Pattern(rule))).Any(match =>
             DateTimeOffset.TryParse(match.Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var value)
             && (DateTimeOffset.Now - value).Duration() < TimeSpan.FromDays(1));
 
@@ -291,6 +306,8 @@ public static partial class Behaviour
             @"AQAAAA[A-Za-z0-9+/=]{20,}", "<PASSWORD-HASH>"), Matches),
         new(new ScrubRule("ASP.NET Core Identity security stamp stored for a user: random per user.", ["database"],
             @"(SecurityStamp=)[A-Z2-7]{32}", "${1}<STAMP>"), Matches),
+        new(new ScrubRule("Name of the machine the app runs on: another machine, or a build server, has another.", ["body", "header", "database", "outgoing"],
+            @"(?i)\b" + MachineNameToken + @"\b", "<MACHINE>"), Matches),
         new(new ScrubRule("GUID generated at run time.", ["body", "cookie", "header", "outgoing"],
             @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "<GUID>")),
         new(new ScrubRule("Date and time rendered from the clock (ISO 8601).", ["body", "outgoing"],

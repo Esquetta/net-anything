@@ -20,6 +20,7 @@
   <ItemGroup>
     <!-- The built-in fixture app used by selftest is a small ASP.NET Core server. -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <InternalsVisibleTo Include="NetAnything.Tests" />
   </ItemGroup>
 
   <ItemGroup>

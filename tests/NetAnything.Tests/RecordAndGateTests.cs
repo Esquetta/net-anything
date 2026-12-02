@@ -363,6 +363,24 @@ public class RecordAndGateTests
     }
 
     [Fact]
+    public async Task A_recording_names_no_machine_so_it_can_be_gated_on_another()
+    {
+        using var repo = new TargetRepo();
+        repo.Write(".netanything/requests.json", """[ { "id": "host", "method": "GET", "path": "/host" }, { "id": "items", "method": "GET", "path": "/items" } ]""");
+        repo.Commit("a page that names the machine");
+        await repo.RecordAndCommit();
+
+        var (exitCode, output) = await repo.Run("", "gate");
+
+        Assert.True(exitCode == 0, output);
+        Assert.Contains("Served by <MACHINE>.", repo.Read(".netanything/recording.json"));
+        foreach (var file in new[] { "recording.json", "scrub.json" })
+        {
+            Assert.DoesNotContain(Environment.MachineName, repo.Read(".netanything/" + file), StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
     public async Task Record_refuses_a_request_that_has_both_a_form_and_a_body()
     {
         using var repo = new TargetRepo();

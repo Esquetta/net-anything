@@ -66,6 +66,11 @@ public static partial class Commands
         foreach (var rule in proposal.Rules)
         {
             output.WriteLine($"  new scrub rule ({string.Join(", ", rule.In)}): {rule.Why}");
+            if (rule.Pattern.Contains(Behaviour.MachineNameToken, StringComparison.Ordinal))
+            {
+                // A machine named like an ordinary word would hide that word too; only a human reading the pages can tell.
+                output.WriteLine($"    It replaces '{Behaviour.MachineName}' in {string.Join(", ", rule.Steps ?? [])}. If that is also an ordinary word on those pages, the rule hides it there too: check the recording before committing.");
+            }
         }
 
         WriteIncomparable(output, rules, compare);

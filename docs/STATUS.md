@@ -43,14 +43,19 @@ Last updated: 2026-11-30.
 
 | 2026-12-02 | The MCP server from the packed and installed tool: a client written by hand called `doctor` and `gate` over standard input and output; `gate` came back with 16/16 and PASS for the Web Forms app. No real MCP client (Claude Code, Cursor) was connected | same repository |
 
+| 2026-12-02 | Claude Code 2.1.296 (`claude -p`, Sonnet, only the net-anything MCP tools allowed) connected to the installed tool's MCP server on the partly ported MVC app: `doctor` ok; `gate` FAIL, marked as an error; `gate` with `allowUnported` "20 of 21 steps served … PASS WITH UNPORTED STEPS: not done", not marked as an error. The agent concluded the port was not finished and named the step. Cursor and other clients were not tried | same repository, `eShopLegacyMVC` |
+
+| 2026-12-02 | The MVC app renders the machine's name in every page footer. Recorded again with the new machine-name rule: no file in `.netanything/` contains the name (the 11 lines read `<MACHINE>`), and the finished port passed 21/21. Gating that recording on a second machine was not tried | same repository |
+
 | 2026-12-02 | A port done route by route: the finished MVC port was recorded again and passed (21/21). With its picture route changed to answer 404, `gate --allow-unported` printed "20 of 21 steps served by the new app", named `07-picture` and ended with `PASS WITH UNPORTED STEPS: not done`; plain `gate` showed the same step as a difference and failed. One route, taken out by hand; no port was actually done in stages | same repository, `eShopLegacyMVC` |
 
 ## Tested
 
-179 automated tests, last run 2026-12-02 on Windows 11, .NET SDK 10.0.404.
+182 automated tests, last run 2026-12-02 on Windows 11, .NET SDK 10.0.404.
 
 - Comparison of status, headers, cookies and body; scrub rules; server errors compared by exception type, or by body when no type is found.
 - Rule proposals for anti-forgery tokens, data-protected cookies, JWTs, GUIDs and clock values, including two runs that fall in the same second. A proposed rule applies only to the steps where the noise was seen, and a clock rule keeps the time zone suffix comparable.
+- The machine's name in a body, header, database row or outgoing call is proposed as noise even when both runs agree; the committed rule holds `{machineName}`, not the name, and matches whichever machine records or gates, in any letter case. A recording made under one name and gated under another (set in the test, not a second real machine) matches, while the recording machine's name is still compared on the gating machine. A recording made this way contains the name nowhere. `record` prints the name and the steps, because a machine named like an ordinary word ("STORE") would hide that word on those pages too. A name of one or two characters is not scrubbed. An app in a container reports the container's name, which the rule does not know.
 - `record` refuses a baseline that differs between two runs, uncommitted app changes, an empty request list, a `.netanything/` folder that is not at the repo root, and a C# file hidden from git.
 - `gate` passes the unchanged fixture app and refuses a changed status, body, header, cookie attribute and exception type, and an app that cannot start.
 - `gate` refuses an edited recording, an added scrub rule, uncommitted changes to `.netanything/`, a recording committed with app changes, a recording made again on the changed app, and a consistent recording and lock committed on the upgrade branch.
@@ -112,7 +117,6 @@ Last updated: 2026-11-30.
   - With `html: "structure"` the check for recorded answers pasted into code sees parsed lines, so a pasted piece of raw HTML is less likely to be recognised.
   - A classic error page with an exception type against a new, empty 500 still differs, and so does a sign-out: the old stack expires a cookie with a 1999 date, the new one with 1970, and only the 1970 form is kept apart from real expiry dates.
   - When the config has `startAfter`, the original cannot be gated against itself; the two record runs are the only check of the baseline.
-  - The recorded pages contain the machine's name (11 lines in the trial), so that recording only gates on the machine it was made on.
   - Web Forms and WCF were not run. The Web Forms rules are tested against made-up pages only.
   - No front door that sends unported routes back to the original. `gate --allow-unported` only counts the routes the new app does not serve yet; the proxy that keeps the original answering them in production is not part of the tool and is not checked. Any 404 where the original answered counts as "not ported yet", including a route that was ported and then broken into a 404; only the gate without the option catches that.
   - `probe` and the code checks look at the changed app only.

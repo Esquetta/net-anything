@@ -87,6 +87,47 @@ public class ComparisonTests
     }
 
     [Fact]
+    public void The_machine_name_is_scrubbed_by_a_rule_that_does_not_name_the_machine()
+    {
+        // Two runs on one machine agree, so only the catalogue can know the name will differ on another machine.
+        Response[] Run(string machine) =>
+            [Html("about", 200, $"<small>{machine}, now</small>"), Html("home", 200, "<p>Mugs</p>")];
+        Behaviour.MachineNameOverride.Value = "RECORDBOX-7";
+        var rules = Behaviour.ProposeRules(Run("RECORDBOX-7"), Run("RECORDBOX-7"), []).Rules.ToArray();
+        var recorded = Behaviour.View(Run("RECORDBOX-7")[0], rules);
+
+        // The same rule on a build server with another name.
+        Behaviour.MachineNameOverride.Value = "ci-runner-42";
+        var gated = Behaviour.View(Run("ci-runner-42")[0], rules);
+        var otherText = Behaviour.View(Html("about", 200, "<small>RECORDBOX-7, now</small>"), rules);
+        Behaviour.MachineNameOverride.Value = null;
+
+        var rule = Assert.Single(rules);
+        Assert.Equal(["about"], rule.Steps!);
+        Assert.DoesNotContain("RECORDBOX", rule.Pattern, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("<MACHINE>, now", string.Join("\n", recorded.Lines));
+        Assert.Equal(recorded.Lines, gated.Lines);
+        // Only the name of the machine that runs the gate is scrubbed; any other text is still compared.
+        Assert.NotEqual(recorded.Lines, otherText.Lines);
+    }
+
+    [Fact]
+    public void The_machine_name_is_scrubbed_from_a_header()
+    {
+        static Response Run(string machine) =>
+            new("home", 200, new Dictionary<string, string> { ["x-served-by"] = machine }, [], "<p>Mugs</p>");
+        Behaviour.MachineNameOverride.Value = "RECORDBOX-7";
+        var rules = Behaviour.ProposeRules([Run("RECORDBOX-7")], [Run("RECORDBOX-7")], []).Rules.ToArray();
+        var recorded = Behaviour.View(Run("RECORDBOX-7"), rules);
+        Behaviour.MachineNameOverride.Value = "ci-runner-42";
+        var gated = Behaviour.View(Run("ci-runner-42"), rules);
+        Behaviour.MachineNameOverride.Value = null;
+
+        Assert.Contains("x-served-by: <MACHINE>", recorded.Lines);
+        Assert.Equal(recorded.Lines, gated.Lines);
+    }
+
+    [Fact]
     public void A_clock_rule_keeps_the_format_around_the_value_comparable()
     {
         Response[] Run(string time) => [Html("order", 200, $"<p>Placed {time}</p>")];
