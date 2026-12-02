@@ -38,9 +38,12 @@ Last updated: 2026-11-30.
 
 | 2026-12-01 | **The gate passes across the two stacks: 21 of 21.** After two changes to the tool (the check for pasted answers tells a name from a recorded value; a step marked incomparable is no longer compared by exception type when it is an error), the original was recorded again with one reasoned rule for the step whose exception type has another name, and the agent's two sets of fixes were put together on the port (one merge conflict in `Startup.cs`, resolved by hand by keeping both). `probe --max 12` on the port: 7 of 11 planted changes caught in 103 seconds, 1 did not start; the 4 missed are database mapping code that the mock data never uses | same repository |
 
+| 2026-12-02 | A Web Forms app under IIS Express: `record` took 16 steps in 9 seconds, including three postbacks (create, edit, delete) that send back the view state and event validation captured from the form's page; the view state rule was proposed without help; a failing page was recorded as `exception-type: NullReferenceException`. `gate` passed the unchanged app (16/16) and failed a planted change to a stored price in the two steps that show it | dotnet-architecture/eShopModernizing `eShopLegacyWebForms` at `63bc9ec`, mock data, built with MSBuild from Visual Studio 18 |
+| 2026-12-02 | A WCF service under IIS Express: `record` took 12 steps (the service page, the WSDL, seven SOAP calls, two faults, a wrong verb) and needed no scrub rule; `gate` passed the unchanged service (12/12) and failed a planted change in the one call it affects. Database comparison could not be used: the service creates its database on the first call, after the tool has tried to read the starting data | same repository, `eShopWCFService`, a LocalDB database made for the trial |
+
 ## Tested
 
-164 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
+166 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
 
 - Comparison of status, headers, cookies and body; scrub rules; server errors compared by exception type, or by body when no type is found.
 - Rule proposals for anti-forgery tokens, data-protected cookies, JWTs, GUIDs and clock values, including two runs that fall in the same second. A proposed rule applies only to the steps where the noise was seen, and a clock rule keeps the time zone suffix comparable.
@@ -52,6 +55,7 @@ Last updated: 2026-11-30.
 - `gate` refuses a recorded answer pasted into changed code, including inside an `#if` branch, in a file that gained a dummy test, when the answer was only quoted by an existing test, and when only the stable part of a scrubbed line is pasted. It refuses code that names `.netanything`. It accepts a literal that is a piece of one already in the code.
 - `gate` refuses a C# file git ignores (also under a `bin/` folder that is not a project's build output) and a file marked skip-worktree; it accepts real build output.
 - A value captured from one response and used in a later request; a missing capture fails `record`.
+- A request with a body and headers of its own, with captured values filled in; a request with both a form and a body is refused.
 - Database (SQLite only in the automated tests): the recording holds the starting data and what each request changed; `gate` fails when a request stores a different value but answers the same; `record` refuses a database without a reset command, a missing connection string variable, a connection string written into the committed config, and a reset command that does not reset. Generated keys are numbered per column so that a later step touching the wrong row is seen; a clock rule covers one column and leaves other dates in the row compared; a stored password hash is scrubbed even when both runs agree.
 - Calls to other services: `record` asks the real service once and stores its answers; `gate` passes with the real service stopped; `gate` fails when the app sends a different body, drops a header, makes a call that was not recorded, or (comparison only) makes its calls in a different order; `Authorization`, `Set-Cookie` and header values never reach the committed files; `record` refuses an unreachable service, a call that cannot be answered again, and a misspelt `{standIn:...}`; `gate` refuses edited stored answers.
 - A proposed scrub rule covers one place (body, cookie, header, database or outgoing call) of the steps where the noise was seen.
@@ -106,7 +110,12 @@ Last updated: 2026-11-30.
   - No front door that sends unported routes back to the original.
   - `probe` and the code checks look at the changed app only.
 - **Linux and macOS:** not run.
-- **JSON request bodies and custom request headers:** not supported; forms only.
+- **Web Forms and WCF are recorded and gated against themselves only** (see Verified); neither was ported.
+  - A SOAP answer is one long line of XML. When it differs, the output shows the first 400 characters of the old and the new line, which rarely includes the place that changed. XML is not compared by structure.
+  - A SOAP fault is compared whole, message and language included, not by fault code.
+  - A database the app creates on its first query cannot be compared: the tool reads the starting data right after the app is up and fails when the database is not there yet.
+  - A postback needs the hidden state fields captured from the form's page and written into the request by hand; nothing does that for you.
+  - Building these projects needed manual steps on this machine (retargeting every project to an installed framework version, pointing MSBuild at the restored packages).
 - **The lock** can be defeated by rewriting git history, moving the base branch, upgrading directly on the base branch, or passing a different `--base`. The gate prints the anchor it used.
 - **`record` trusts its environment.** Environment variables that inject code (`DOTNET_STARTUP_HOOKS`) are not checked, so a baseline can be poisoned before it is recorded. Ignored C# files are refused; other ignored files are not.
 - **Scrub rules hide what they replace.** A changed claim inside a JWT, a changed cookie lifetime, or a date that moved by itself passes.

@@ -89,9 +89,15 @@ Use a start command that builds the current code, and point the app at a test da
   { "id": "home", "method": "GET", "path": "/" },
   { "id": "add-to-basket", "method": "POST", "path": "/Basket", "antiforgeryFrom": "home", "form": { "id": "2" } },
   { "id": "order", "method": "GET", "path": "/orders/1", "capture": { "orderRef": "Order #(\\d+)" } },
-  { "id": "receipt", "method": "GET", "path": "/receipts/{{orderRef}}" }
+  { "id": "receipt", "method": "GET", "path": "/receipts/{{orderRef}}" },
+  { "id": "api-create", "method": "POST", "path": "/api/orders", "body": "{\"item\": 2, \"ref\": \"{{orderRef}}\"}" },
+  { "id": "soap-call", "method": "POST", "path": "/Catalog.svc",
+    "headers": { "Content-Type": "text/xml; charset=utf-8", "SOAPAction": "\"http://tempuri.org/ICatalog/GetItems\"" },
+    "body": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><GetItems xmlns=\"http://tempuri.org/\"/></s:Body></s:Envelope>" }
 ]
 ```
+
+A step sends a `form` or a `body`, not both. A body is sent as JSON unless `headers` gives another content type.
 
 ### When the changed app starts differently
 
