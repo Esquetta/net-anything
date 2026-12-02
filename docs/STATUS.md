@@ -47,7 +47,7 @@ Last updated: 2026-11-30.
 
 ## Tested
 
-178 automated tests, last run 2026-12-02 on Windows 11, .NET SDK 10.0.404.
+179 automated tests, last run 2026-12-02 on Windows 11, .NET SDK 10.0.404.
 
 - Comparison of status, headers, cookies and body; scrub rules; server errors compared by exception type, or by body when no type is found.
 - Rule proposals for anti-forgery tokens, data-protected cookies, JWTs, GUIDs and clock values, including two runs that fall in the same second. A proposed rule applies only to the steps where the noise was seen, and a clock rule keeps the time zone suffix comparable.
@@ -70,6 +70,7 @@ Last updated: 2026-11-30.
 - Cross-stack comparison: cookie attributes match whatever their order and case while a changed name, value, path or missing attribute differs; a redirect's body is not compared and its target is; a header is ignored only when named, and `location` and `set-cookie` cannot be; a recognised server error page matches an empty body only under `status-only`, an error body the app wrote does not, and a page that merely looks like the server's does not stand in for a recorded one; structural HTML comparison evens out indentation, attribute order, class order and character references, and still sees changed text, attributes, element order, table rows in fragments, template contents, comments, a lost doctype, visible spaces and non-breaking spaces; `gate` lists what is not compared and refuses a recording in another format.
 - The exception type is read from a classic ASP.NET error page; Web Forms state fields and classic session, anti-forgery and sign-in cookies are explained by proposed rules.
 - Unported routes: with `--allow-unported` a step the changed app answers with 404, where the recording has another status, is counted and left out, and so is a step that needs a token or a captured value from it; the result is `PASS WITH UNPORTED STEPS`, never `PASS`. Without the option the same step fails the gate. A served route that differs fails with the option too; a 500 is a difference, not an unported step; a step recorded as 404 is compared as usual.
+- The "N/M steps match" line counts requests only. Starting data that differs (database rows, or calls the app makes at start-up) fails the gate and is named on that line ("the starting data differs"). Rows dated before 2026-12-02 in Verified counted it as a step: 41/41 there is 40 requests plus the starting data.
 - `mcp`: the server lists `doctor`, `gate`, `probe` and `record` with descriptions; a gate through it passes and fails as the command does, with failure marked as an error; `doctor` reports on the folder it is given; nothing but protocol messages appears on standard output.
 - `selftest`: 18 checks. Run by hand from the packed and installed tool when it had 17.
 

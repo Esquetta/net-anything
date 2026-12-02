@@ -26,7 +26,7 @@ public class OutgoingTests
         var (exitCode, output) = await repo.Run("", "gate");
 
         Assert.True(exitCode == 0, output);
-        Assert.Contains("11/11 steps match", output);
+        Assert.Contains("10/10 steps match.", output);
     }
 
     [Fact]
@@ -38,7 +38,7 @@ public class OutgoingTests
         var (exitCode, output) = await repo.Run("outgoing", "gate");
 
         Assert.Equal(1, exitCode);
-        Assert.Contains("10/11 steps match", output);
+        Assert.Contains("9/10 steps match.", output);
         Assert.Contains("=== notify", output);
         Assert.Contains("+outgoing: rates POST /notify authorization=absent content-type=application/json body={\"amount\":35}", output);
     }

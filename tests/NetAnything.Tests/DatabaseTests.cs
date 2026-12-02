@@ -132,7 +132,22 @@ public class DatabaseTests
         var (exitCode, output) = await repo.Run("", "gate");
 
         Assert.True(exitCode == 0, output);
-        Assert.Contains("11/11 steps match", output);
+        // The starting data is not a step: the count is the requests, as in "N of M steps served".
+        Assert.Matches(@"(?m)^10/10 steps match\.\s*$", output);
+    }
+
+    [Fact]
+    public async Task Gate_fails_when_the_app_starts_with_other_data_and_says_so_apart_from_the_steps()
+    {
+        using var repo = new TargetRepo(withDatabase: true);
+        await repo.RecordAndCommit();
+
+        var (exitCode, output) = await repo.Run("seed", "gate");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("10/10 steps match; the starting data differs.", output);
+        Assert.Contains("=== (start)", output);
+        Assert.Matches(@"(?m)^FAIL\s*$", output);
     }
 
     [Fact]
@@ -144,7 +159,7 @@ public class DatabaseTests
         var (exitCode, output) = await repo.Run("database", "gate");
 
         Assert.Equal(1, exitCode);
-        Assert.Contains("10/11 steps match", output);
+        Assert.Contains("9/10 steps match", output);
         Assert.Contains("=== add-item", output);
         Assert.Contains("+database: shop.Items + Id=2, Name=Mug, Price=0", output);
     }

@@ -81,7 +81,8 @@ public static class FixtureApp
         var database = Environment.GetEnvironmentVariable(DatabaseVariable);
         Execute(database, "CREATE TABLE IF NOT EXISTS Items (Id INTEGER PRIMARY KEY, Name TEXT, Price REAL)");
         Execute(database, "CREATE TABLE IF NOT EXISTS Orders (Id TEXT PRIMARY KEY, PlacedAt TEXT, Total REAL)");
-        Execute(database, "INSERT INTO Items (Name, Price) VALUES ('Mug', 8.5)");
+        // The "seed" variant starts with other data and answers every request as before.
+        Execute(database, $"INSERT INTO Items (Name, Price) VALUES ('Mug', {(variant == "seed" ? "7.5" : "8.5")})");
 
         app.MapGet("/", (HttpContext context) =>
         {
