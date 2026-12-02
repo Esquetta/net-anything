@@ -341,4 +341,37 @@ public class RecordAndGateTests
         Assert.Equal(1, exitCode);
         Assert.Contains("+status: 404", gateOutput.ToString());
     }
+
+    [Fact]
+    public async Task A_request_can_send_a_body_and_headers_of_its_own()
+    {
+        using var repo = new TargetRepo();
+        repo.Write(".netanything/requests.json", """
+            [
+              { "id": "items", "method": "GET", "path": "/items", "capture": { "itemId": "\"id\":(\\d+)" } },
+              { "id": "soap", "method": "POST", "path": "/echo",
+                "headers": { "Content-Type": "text/xml; charset=utf-8", "SOAPAction": "urn:shop/GetItem" },
+                "body": "<Envelope><GetItem><id>{{itemId}}</id></GetItem></Envelope>" }
+            ]
+            """);
+        repo.Commit("a request with a body");
+        await repo.RecordAndCommit();
+
+        var recording = repo.Read(".netanything/recording.json");
+
+        Assert.Contains("POST text/xml; charset=utf-8 urn:shop/GetItem <Envelope><GetItem><id>1</id></GetItem></Envelope>", recording);
+    }
+
+    [Fact]
+    public async Task Record_refuses_a_request_that_has_both_a_form_and_a_body()
+    {
+        using var repo = new TargetRepo();
+        repo.Write(".netanything/requests.json", """[ { "id": "both", "method": "POST", "path": "/echo", "form": { "a": "b" }, "body": "x" } ]""");
+        repo.Commit("form and body");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("both a form and a body", output);
+    }
 }

@@ -136,6 +136,13 @@ public static class FixtureApp
             return Results.Text("sent");
         });
 
+        // Says back what it was sent, for requests that carry a body and headers of their own.
+        app.MapPost("/echo", async (HttpContext context) =>
+        {
+            using var reader = new StreamReader(context.Request.Body);
+            return Results.Text($"{context.Request.Method} {context.Request.ContentType} {context.Request.Headers["SOAPAction"]} {await reader.ReadToEndAsync()}");
+        });
+
         app.MapGet("/me", () => Results.Content(
             $$"""{"id":"{{Guid.NewGuid()}}","token":"eyJ{{NewToken()}}.eyJ{{NewToken()}}.{{NewToken()}}"}""",
             "application/json"));

@@ -360,6 +360,31 @@ public static partial class AppRun
                 request.Content = new FormUrlEncodedContent(form);
             }
 
+            if (step.Body is not null)
+            {
+                if (request.Content is not null)
+                {
+                    return Failed("the step has both a form and a body; a request can only carry one");
+                }
+
+                request.Content = new StringContent(Fill(step.Body, captured), System.Text.Encoding.UTF8);
+                request.Content.Headers.Remove("Content-Type");
+                // A body is JSON unless the step's headers say otherwise.
+                if (step.Headers?.Keys.Any(name => name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) != true)
+                {
+                    request.Content.Headers.TryAddWithoutValidation("Content-Type", "application/json; charset=utf-8");
+                }
+            }
+
+            foreach (var (name, value) in step.Headers ?? [])
+            {
+                // A header belongs either to the request or to its body; the wrong place refuses it.
+                if (!request.Headers.TryAddWithoutValidation(name, Fill(value, captured)))
+                {
+                    request.Content?.Headers.TryAddWithoutValidation(name, Fill(value, captured));
+                }
+            }
+
             using var response = await client.SendAsync(request);
             var bytes = await response.Content.ReadAsByteArrayAsync();
             var kept = response.Headers.Concat(response.Content.Headers)

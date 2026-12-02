@@ -29,7 +29,9 @@ public sealed record RequestStep(
     string Path,
     Dictionary<string, string>? Form = null,
     string? AntiforgeryFrom = null,
-    Dictionary<string, string>? Capture = null);
+    Dictionary<string, string>? Capture = null,
+    string? Body = null,
+    Dictionary<string, string>? Headers = null);
 
 /// <param name="Format">Version of the comparable form the steps are stored in; a recording in another form cannot be gated.</param>
 public sealed record Recording(StepView[] Steps, int Format = 0)
