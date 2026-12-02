@@ -41,9 +41,11 @@ Last updated: 2026-11-30.
 | 2026-12-02 | A Web Forms app under IIS Express: `record` took 16 steps in 9 seconds, including three postbacks (create, edit, delete) that send back the view state and event validation captured from the form's page; the view state rule was proposed without help; a failing page was recorded as `exception-type: NullReferenceException`. `gate` passed the unchanged app (16/16) and failed a planted change to a stored price in the two steps that show it | dotnet-architecture/eShopModernizing `eShopLegacyWebForms` at `63bc9ec`, mock data, built with MSBuild from Visual Studio 18 |
 | 2026-12-02 | A WCF service under IIS Express: `record` took 12 steps (the service page, the WSDL, seven SOAP calls, two faults, a wrong verb) and needed no scrub rule; `gate` passed the unchanged service (12/12) and failed a planted change in the one call it affects. Database comparison could not be used: the service creates its database on the first call, after the tool has tried to read the starting data | same repository, `eShopWCFService`, a LocalDB database made for the trial |
 
+| 2026-12-02 | The MCP server from the packed and installed tool: a client written by hand called `doctor` and `gate` over standard input and output; `gate` came back with 16/16 and PASS for the Web Forms app. No real MCP client (Claude Code, Cursor) was connected | same repository |
+
 ## Tested
 
-166 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
+169 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
 
 - Comparison of status, headers, cookies and body; scrub rules; server errors compared by exception type, or by body when no type is found.
 - Rule proposals for anti-forgery tokens, data-protected cookies, JWTs, GUIDs and clock values, including two runs that fall in the same second. A proposed rule applies only to the steps where the noise was seen, and a clock rule keeps the time zone suffix comparable.
@@ -65,6 +67,7 @@ Last updated: 2026-11-30.
 - `gate` starts the changed app with `startAfter` when the config has one, while `record` uses `start`.
 - Cross-stack comparison: cookie attributes match whatever their order and case while a changed name, value, path or missing attribute differs; a redirect's body is not compared and its target is; a header is ignored only when named, and `location` and `set-cookie` cannot be; a recognised server error page matches an empty body only under `status-only`, an error body the app wrote does not, and a page that merely looks like the server's does not stand in for a recorded one; structural HTML comparison evens out indentation, attribute order, class order and character references, and still sees changed text, attributes, element order, table rows in fragments, template contents, comments, a lost doctype, visible spaces and non-breaking spaces; `gate` lists what is not compared and refuses a recording in another format.
 - The exception type is read from a classic ASP.NET error page; Web Forms state fields and classic session, anti-forgery and sign-in cookies are explained by proposed rules.
+- `mcp`: the server lists `doctor`, `gate`, `probe` and `record` with descriptions; a gate through it passes and fails as the command does, with failure marked as an error; `doctor` reports on the folder it is given; nothing but protocol messages appears on standard output.
 - `selftest`: 18 checks. Run by hand from the packed and installed tool when it had 17.
 
 ## Not working or not done
@@ -96,7 +99,7 @@ Last updated: 2026-11-30.
   - An error the real service gave while recording is replayed in every gate; `record` prints a note for 5xx answers.
   - The stand-in's port changes on every run; an app that prints its dependency's address shows that as noise.
 - **Requests are hand-written.** No traffic capture, no route discovery.
-- **Agent setup is text only.** The rules and the skill were tried once, with one model, on one app (see Verified); that is one data point, not evidence that agents follow them. There is no MCP server, and nothing stops an agent that ignores the rules except the checks in `gate`.
+- **Agent setup is text only.** The rules and the skill were tried once, with one model, on one app (see Verified); that is one data point, not evidence that agents follow them. Nothing stops an agent that ignores the rules except the checks in `gate`. The MCP server was called by a hand-written client only; `setup` does not register it anywhere, and a tool call returns its whole output at the end, with no progress while the app runs.
 - **The app's own output is shown only when a run cannot finish** (the app does not start, exits, or its database cannot be read): its first lines that look like errors and its last eight lines. A step that merely answers differently, for example with a 500, does not show it. The lines go to the terminal as the app printed them, so a connection string or key the app logs will be in your terminal or CI log. `setup` does not detect a `CLAUDE.md` that is a hard link to `AGENTS.md`, and it treats markers inside a code block as real markers.
 - **`doctor`** checks only the IPv4 loopback address for a busy port, and does not connect to the database.
 - **.NET Framework to .NET has passed on one MVC app, once.** With the `compare` options the gate separates the stacks' spelling from the app's behaviour, and one port went from 0 to 21 of 21 (see Verified). What that does not show:

@@ -60,6 +60,12 @@ net-anything doctor
 
 The rules it gives the agent: the work is done when `gate` passes; never touch `.netanything/` or record again on changed code; when the gate fails, fix the app; a difference that looks harmless is reported to you, not accepted; and the `probe` result goes into the final report.
 
+An agent that calls tools instead of running a shell can use the same commands over the Model Context Protocol. `net-anything mcp` serves `doctor`, `record`, `gate` and `probe` on standard input and output; a failed gate comes back marked as an error. For Claude Code, in `.mcp.json`:
+
+```json
+{ "mcpServers": { "net-anything": { "command": "net-anything", "args": ["mcp"] } } }
+```
+
 `doctor` checks what `record` and `gate` need (git, the SDK, the config, a free port, the database variables, an untouched recording) and says which part is missing. It does not start the app. Pass `--base <branch>` when your base branch is not the remote default, `main` or `master`.
 
 `.netanything/config.json`:
