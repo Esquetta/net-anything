@@ -132,6 +132,24 @@ Two web stacks write the same behaviour differently, so a port fails every step 
 
 Each option can hide a real change, which is why none is the default. They are locked with the recording, and every `gate` lists them under "not compared".
 
+### A port done route by route
+
+A large port is not finished in one change. While it is under way, the new app answers 404 for the routes it does not serve yet, and the gate can tell those apart from routes that are served but wrong:
+
+```
+net-anything gate --allow-unported
+```
+
+```
+18 of 21 steps served by the new app.
+  not ported yet: 07-picture, 15-edit-page, 16-edit
+PASS WITH UNPORTED STEPS: not done. 3 steps are not ported yet; ...
+```
+
+A step is "not ported yet" when the new app answers 404 and the recording has another status, or when it could not be sent because it needs a token or a captured value from such a step. Those steps are left out; every other step is compared as usual, and a route that answers anything else (a 500, a wrong page) fails. The exit code is 0 so that a script or an agent can check work under way, but the line is never a bare `PASS`. The work is done when `net-anything gate` passes without the option; there, a missing route is a difference like any other.
+
+The gate does not start the original app and does not send requests to it. If production runs both apps behind a proxy during the port, that proxy is yours to set up and is not checked here. A step that reads what an unported step would have stored (a list after a create that is not ported) differs until both are ported.
+
 ### Databases
 
 Add the app's test databases and `record` also stores, per step, which rows the request added, removed or changed. A request that answers the same but stores something else then fails the gate:

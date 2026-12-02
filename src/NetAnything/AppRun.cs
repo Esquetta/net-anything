@@ -351,7 +351,7 @@ public static partial class AppRun
                     var token = AntiforgeryToken().Match(bodies.GetValueOrDefault(step.AntiforgeryFrom, ""));
                     if (!token.Success)
                     {
-                        return Failed($"no anti-forgery token in the response of step '{step.AntiforgeryFrom}'");
+                        return Failed(NoTokenIn(step.AntiforgeryFrom));
                     }
 
                     form["__RequestVerificationToken"] = WebUtility.HtmlDecode(token.Groups[1].Value);
@@ -408,7 +408,7 @@ public static partial class AppRun
                 var match = Regex.Match(body ?? "", pattern);
                 if (!match.Success || match.Groups.Count < 2)
                 {
-                    return Failed($"capture '{name}' found nothing in the response");
+                    return Failed($"capture '{name}' found nothing in the response") with { Status = (int)response.StatusCode };
                 }
 
                 captured[name] = match.Groups[1].Value;
@@ -425,7 +425,13 @@ public static partial class AppRun
     private static string Fill(string template, Dictionary<string, string> captured) =>
         Placeholder().Replace(template, match => captured.TryGetValue(match.Groups[1].Value, out var value)
             ? value
-            : throw new KeyNotFoundException($"'{match.Groups[1].Value}' was not captured by an earlier step"));
+            : throw new KeyNotFoundException(NotCaptured(match.Groups[1].Value)));
+
+    /// <summary>The error of a step that uses a value no earlier step captured.</summary>
+    public static string NotCaptured(string name) => $"'{name}' was not captured by an earlier step";
+
+    /// <summary>The error of a form step whose token page held no anti-forgery token.</summary>
+    public static string NoTokenIn(string stepId) => $"no anti-forgery token in the response of step '{stepId}'";
 
     [GeneratedRegex(@"name=""__RequestVerificationToken""[^>]*value=""([^""]+)""")]
     private static partial Regex AntiforgeryToken();

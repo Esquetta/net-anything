@@ -21,6 +21,7 @@ public class SetupAndDoctorTests
         Assert.True(exitCode == 0, output);
         Assert.Contains("net-anything gate", repo.Read("AGENTS.md"));
         Assert.Contains("Do not edit anything in `.netanything/`", repo.Read("AGENTS.md"));
+        Assert.Contains("--allow-unported", repo.Read("AGENTS.md"));
         Assert.Contains("AGENTS.md", repo.Read("CLAUDE.md"));
         Assert.StartsWith("---\nname: net-anything\n", repo.Read(".claude/skills/net-anything/SKILL.md").ReplaceLineEndings("\n"));
         Assert.Contains("\"baseUrl\"", repo.Read(".netanything/config.json"));

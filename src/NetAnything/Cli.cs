@@ -25,10 +25,8 @@ public static class Cli
                     return FixtureApp.ResetDatabase(args);
                 case "record" when args.Length == 1:
                     return await Commands.RecordAsync(workspace, output, appEnvironment);
-                case "gate" when args.Length == 1:
-                    return await Commands.GateAsync(workspace, output, appEnvironment, baseBranch: null);
-                case "gate" when args.Length == 3 && args[1] == "--base":
-                    return await Commands.GateAsync(workspace, output, appEnvironment, baseBranch: args[2]);
+                case "gate" when GateOptions(args) is var (gateBase, allowUnported):
+                    return await Commands.GateAsync(workspace, output, appEnvironment, gateBase, allowUnported);
                 case "probe" when ProbeOptions(args) is var (max, folder):
                     return await Probe.RunAsync(workspace, output, appEnvironment, max, folder);
                 case "setup" when args.Length == 1:
@@ -42,7 +40,7 @@ public static class Cli
                 case "selftest" when args.Length == 1:
                     return await Selftest.RunAsync(output);
                 default:
-                    output.WriteLine("Usage: net-anything setup | doctor [--base <branch>] | record | gate [--base <branch>] | probe [--max <n>] [--in <folder>] | selftest | mcp");
+                    output.WriteLine("Usage: net-anything setup | doctor [--base <branch>] | record | gate [--base <branch>] [--allow-unported] | probe [--max <n>] [--in <folder>] | selftest | mcp");
                     return 2;
             }
         }
@@ -89,5 +87,29 @@ public static class Cli
         }
 
         return (max, folder);
+    }
+
+    // gate [--base <branch>] [--allow-unported]; null when the arguments are not understood.
+    private static (string? Base, bool AllowUnported)? GateOptions(string[] args)
+    {
+        string? baseBranch = null;
+        var allowUnported = false;
+        for (var index = 1; index < args.Length; index++)
+        {
+            if (args[index] == "--allow-unported")
+            {
+                allowUnported = true;
+            }
+            else if (args[index] == "--base" && index + 1 < args.Length)
+            {
+                baseBranch = args[++index];
+            }
+            else
+            {
+                return null;
+            }
+        }
+
+        return (baseBranch, allowUnported);
     }
 }

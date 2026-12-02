@@ -43,9 +43,11 @@ Last updated: 2026-11-30.
 
 | 2026-12-02 | The MCP server from the packed and installed tool: a client written by hand called `doctor` and `gate` over standard input and output; `gate` came back with 16/16 and PASS for the Web Forms app. No real MCP client (Claude Code, Cursor) was connected | same repository |
 
+| 2026-12-02 | A port done route by route: the finished MVC port was recorded again and passed (21/21). With its picture route changed to answer 404, `gate --allow-unported` printed "20 of 21 steps served by the new app", named `07-picture` and ended with `PASS WITH UNPORTED STEPS: not done`; plain `gate` showed the same step as a difference and failed. One route, taken out by hand; no port was actually done in stages | same repository, `eShopLegacyMVC` |
+
 ## Tested
 
-169 automated tests, last run 2026-11-30 on Windows 11, .NET SDK 10.0.404.
+178 automated tests, last run 2026-12-02 on Windows 11, .NET SDK 10.0.404.
 
 - Comparison of status, headers, cookies and body; scrub rules; server errors compared by exception type, or by body when no type is found.
 - Rule proposals for anti-forgery tokens, data-protected cookies, JWTs, GUIDs and clock values, including two runs that fall in the same second. A proposed rule applies only to the steps where the noise was seen, and a clock rule keeps the time zone suffix comparable.
@@ -67,6 +69,7 @@ Last updated: 2026-11-30.
 - `gate` starts the changed app with `startAfter` when the config has one, while `record` uses `start`.
 - Cross-stack comparison: cookie attributes match whatever their order and case while a changed name, value, path or missing attribute differs; a redirect's body is not compared and its target is; a header is ignored only when named, and `location` and `set-cookie` cannot be; a recognised server error page matches an empty body only under `status-only`, an error body the app wrote does not, and a page that merely looks like the server's does not stand in for a recorded one; structural HTML comparison evens out indentation, attribute order, class order and character references, and still sees changed text, attributes, element order, table rows in fragments, template contents, comments, a lost doctype, visible spaces and non-breaking spaces; `gate` lists what is not compared and refuses a recording in another format.
 - The exception type is read from a classic ASP.NET error page; Web Forms state fields and classic session, anti-forgery and sign-in cookies are explained by proposed rules.
+- Unported routes: with `--allow-unported` a step the changed app answers with 404, where the recording has another status, is counted and left out, and so is a step that needs a token or a captured value from it; the result is `PASS WITH UNPORTED STEPS`, never `PASS`. Without the option the same step fails the gate. A served route that differs fails with the option too; a 500 is a difference, not an unported step; a step recorded as 404 is compared as usual.
 - `mcp`: the server lists `doctor`, `gate`, `probe` and `record` with descriptions; a gate through it passes and fails as the command does, with failure marked as an error; `doctor` reports on the folder it is given; nothing but protocol messages appears on standard output.
 - `selftest`: 18 checks. Run by hand from the packed and installed tool when it had 17.
 
@@ -110,7 +113,7 @@ Last updated: 2026-11-30.
   - When the config has `startAfter`, the original cannot be gated against itself; the two record runs are the only check of the baseline.
   - The recorded pages contain the machine's name (11 lines in the trial), so that recording only gates on the machine it was made on.
   - Web Forms and WCF were not run. The Web Forms rules are tested against made-up pages only.
-  - No front door that sends unported routes back to the original.
+  - No front door that sends unported routes back to the original. `gate --allow-unported` only counts the routes the new app does not serve yet; the proxy that keeps the original answering them in production is not part of the tool and is not checked. Any 404 where the original answered counts as "not ported yet", including a route that was ported and then broken into a 404; only the gate without the option catches that.
   - `probe` and the code checks look at the changed app only.
 - **Linux and macOS:** not run.
 - **Web Forms and WCF are recorded and gated against themselves only** (see Verified); neither was ported.

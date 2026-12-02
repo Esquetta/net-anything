@@ -1,6 +1,6 @@
 namespace NetAnything;
 
-public static class Commands
+public static partial class Commands
 {
     /// <summary>Runs the unchanged app twice, explains the noise between the runs, and writes a locked recording.</summary>
     public static async Task<int> RecordAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment)
@@ -98,7 +98,7 @@ public static class Commands
     }
 
     /// <summary>Passes only when every recorded step still gets the same answer.</summary>
-    public static async Task<int> GateAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment, string? baseBranch)
+    public static async Task<int> GateAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment, string? baseBranch, bool allowUnported = false)
     {
         // Read first: a recording in an older form cannot be compared, whatever else is true of it.
         var recording = workspace.Recording;
@@ -113,21 +113,73 @@ public static class Commands
 
         var rules = workspace.ScrubRules;
         var current = (await AppRun.ReplayAsync(workspace, appEnvironment, workspace.Outgoing, changedApp: true)).Responses;
-        var diffs = Behaviour.Diff(recording.Steps, Behaviour.Views(current, rules, compare, current: true));
+        var allDiffs = Behaviour.Diff(recording.Steps, Behaviour.Views(current, rules, compare, current: true));
 
         var total = recording.Steps.Length;
-        output.WriteLine($"{total - diffs.Count(diff => recording.Steps.Any(step => step.Id == diff.StepId))}/{total} steps match.");
+        output.WriteLine($"{total - allDiffs.Count(diff => recording.Steps.Any(step => step.Id == diff.StepId))}/{total} steps match.");
         WriteIncomparable(output, rules, compare);
-        if (diffs.Count == 0)
+
+        var requests = workspace.Requests;
+        var unported = Unported(requests, recording, current);
+        if (unported.Count > 0)
         {
-            output.WriteLine("PASS");
+            output.WriteLine($"{requests.Length - unported.Count} of {requests.Length} steps served by the new app.");
+            output.WriteLine($"  not ported yet: {string.Join(", ", unported)}");
+        }
+
+        // Only when asked to: a step that is not ported is counted above instead of compared. Without the option
+        // it is a difference like any other, and the gate fails.
+        var diffs = allowUnported ? allDiffs.Where(diff => !unported.Contains(diff.StepId)).ToList() : allDiffs;
+        WriteDiffs(output, diffs);
+        if (allowUnported && diffs.Count == 0 && unported.Count > 0)
+        {
+            // Exit code 0 so that work under way can be checked, but never the word an agent reports as success.
+            output.WriteLine($"PASS WITH UNPORTED STEPS: not done. {(unported.Count == 1 ? "1 step is" : $"{unported.Count} steps are")} not ported yet; the work is done when 'net-anything gate' passes without --allow-unported.");
             return 0;
         }
 
-        WriteDiffs(output, diffs);
-        output.WriteLine("FAIL");
-        return 1;
+        output.WriteLine(diffs.Count == 0 ? "PASS" : "FAIL");
+        return diffs.Count == 0 ? 0 : 1;
     }
+
+    /// <summary>
+    /// Steps of a route the changed app does not serve yet: it answers 404 where the recording has another status.
+    /// A step that could not be sent because it needs a token or a value from such a step is one of them.
+    /// Any other answer, a failure included, is the changed app's own and is compared.
+    /// </summary>
+    private static List<string> Unported(RequestStep[] requests, Recording recording, IReadOnlyList<Response> current)
+    {
+        var recordedStatus = recording.Steps
+            .Select(step => (step.Id, Status: RecordedStatus().Match(step.Lines.FirstOrDefault() ?? "")))
+            .Where(step => step.Status.Success)
+            .ToDictionary(step => step.Id, step => step.Status.Groups[1].Value);
+        var responses = current.ToDictionary(response => response.StepId);
+        var unported = new List<string>();
+        var missingValues = new List<string>();
+        foreach (var step in requests)
+        {
+            if (!responses.TryGetValue(step.Id, out var response) || !recordedStatus.TryGetValue(step.Id, out var recorded))
+            {
+                continue;
+            }
+
+            var notFound = response.Status == 404 && recorded != "404";
+            // Only these two errors: a step that failed for any other reason (no answer, a dropped connection) is compared.
+            var blocked = response is { Status: 0, Error: not null }
+                && ((unported.Contains(step.AntiforgeryFrom ?? "") && response.Error == AppRun.NoTokenIn(step.AntiforgeryFrom!))
+                    || missingValues.Any(name => response.Error == AppRun.NotCaptured(name)));
+            if (notFound || blocked)
+            {
+                unported.Add(step.Id);
+                missingValues.AddRange(step.Capture?.Keys.AsEnumerable() ?? []);
+            }
+        }
+
+        return unported;
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^status: (\d+)$")]
+    private static partial System.Text.RegularExpressions.Regex RecordedStatus();
 
     private static bool Refused(TextWriter output, IReadOnlyList<string> violations)
     {

@@ -20,7 +20,7 @@ public static class Setup
 
         `.netanything/` holds a recording of how this app behaves: the answers to a fixed list of requests, and, when configured, what each request leaves in the database and which calls it makes to other services. When you change, upgrade or refactor the app:
 
-        1. The work is done when `net-anything gate` exits 0. A green build and passing tests are not enough.
+        1. The work is done when `net-anything gate`, without options that loosen it, exits 0 and prints `PASS`. A green build and passing tests are not enough. `--allow-unported` only shows progress on a port done route by route; its `PASS WITH UNPORTED STEPS` is not done.
         2. Do not edit anything in `.netanything/`, and do not run `net-anything record` after you have changed the app. The gate refuses both.
         3. When the gate fails, read the differing lines and fix the app. Do not change the requests, the scrub rules or the tests to make it pass, and do not remove or skip tests.
         4. If you believe a difference is harmless (for example a framework default that changed), stop and report it: which step, which lines, and why. Accepting a difference is the human's decision. It takes a rule with a reason, committed on the base branch, and a new recording of the original code.
@@ -70,7 +70,7 @@ public static class Setup
         ## After you changed the app
 
         1. Work on a branch. Never touch `.netanything/`.
-        2. Run `net-anything gate` (with the same `--base <branch>` as above, if any). Exit code 0 and `PASS` mean every recorded step still behaves the same.
+        2. Run `net-anything gate` (with the same `--base <branch>` as above, if any). Exit code 0 and `PASS` mean every recorded step still behaves the same. While a port is done route by route, `net-anything gate --allow-unported` checks the routes ported so far and lists the steps whose routes still answer "not found"; `PASS WITH UNPORTED STEPS` means go on porting, not that you are finished.
         3. On `FAIL`, read the output:
 
         | Output | Meaning | What to do |

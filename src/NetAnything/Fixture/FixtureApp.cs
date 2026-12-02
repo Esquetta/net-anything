@@ -22,6 +22,9 @@ public static class FixtureApp
     /// <summary>Name of the variable with the fixture's SQLite connection string. Without it the fixture stores nothing.</summary>
     public const string DatabaseVariable = "FIXTURE_DB";
 
+    /// <summary>Name of the variable with the path prefixes this instance answers with 404, separated by commas.</summary>
+    public const string NotPortedVariable = "NETANYTHING_FIXTURE_NOT_PORTED";
+
     /// <summary>Name of the variable with the address of the service the fixture calls.</summary>
     public const string UpstreamVariable = "FIXTURE_UPSTREAM";
 
@@ -52,6 +55,27 @@ public static class FixtureApp
         builder.WebHost.UseUrls(url);
         var app = builder.Build();
         app.UseDeveloperExceptionPage();
+
+        // Routes an unfinished port does not serve yet: the fixture answers them with 404, as that port would.
+        var notPorted = (Environment.GetEnvironmentVariable(NotPortedVariable) ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries);
+        // Routes a port serves but got wrong: they answer, with a failure.
+        var broken = (Environment.GetEnvironmentVariable("NETANYTHING_FIXTURE_BROKEN") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries);
+        app.Use(async (context, next) =>
+        {
+            if (broken.Any(prefix => context.Request.Path.StartsWithSegments(prefix)))
+            {
+                context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+                return;
+            }
+
+            if (notPorted.Any(prefix => context.Request.Path.StartsWithSegments(prefix)))
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            await next();
+        });
 
         var issuedTokens = new ConcurrentDictionary<string, bool>();
         var database = Environment.GetEnvironmentVariable(DatabaseVariable);

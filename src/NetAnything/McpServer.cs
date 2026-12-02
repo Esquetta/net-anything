@@ -41,8 +41,9 @@ public static class McpServer
         [McpServerTool(Name = "gate"), Description("Starts the changed app, replays the recorded requests and compares every answer with the recording. The work is done only when this passes. On failure the text lists each differing step with '-' lines from the recording and '+' lines from now: fix the app, never the recording.")]
         public static Task<CallToolResult> Gate(
             [Description(DirectoryHelp)] string? directory = null,
-            [Description(BaseHelp)] string? baseBranch = null) =>
-            RunAsync(directory, ["gate", .. Base(baseBranch)]);
+            [Description(BaseHelp)] string? baseBranch = null,
+            [Description("Only while a port is done route by route: also pass when the new app answers some steps with 404 because their routes are not ported yet. A result of PASS WITH UNPORTED STEPS is not a finished result: the work is not done until the gate passes without this.")] bool allowUnported = false) =>
+            RunAsync(directory, ["gate", .. Base(baseBranch), .. allowUnported ? new[] { "--allow-unported" } : []]);
 
         [McpServerTool(Name = "probe"), Description("Measures how much the recording checks: plants small changes in a throwaway copy of the last commit and reports which ones the gate notices ('Caught N of M', with a MISSED line per change nobody checks). Takes minutes. Run it after the gate passes and report its result.")]
         public static Task<CallToolResult> Probe(
