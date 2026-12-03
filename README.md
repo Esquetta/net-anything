@@ -136,7 +136,8 @@ For a program you run from the command line, each step is one run of it:
 - Steps run in order, each a fresh process with the step's `args` after the start command's. They share the file system and the database, as requests share a cookie jar.
 - Compared per step: the exit code, standard output and standard error line by line, what changed in the folders in `files` (text files line by line, others by hash, deletions), and databases and calls to other services as for an HTTP app. An unhandled exception is compared by its type; its message, stack trace and the runtime's exit code are not.
 - The folders in `files` are put back as they were after every run, so two runs start from the same files and your working tree stays clean.
-- `build` runs once before the steps and its output is not recorded. Use it with `dotnet run --no-build`: `dotnet run` alone prints build warnings into the program's output.
+- `build` runs once before the steps and its output is not recorded; `readyTimeoutSeconds` is how long it may take. Use it with `dotnet run --no-build`: `dotnet run` alone prints build warnings into the program's output.
+- Links (symbolic links, junctions) in those folders are never followed, and a link the program makes is removed as a link. If the tool is interrupted, it puts the folders back before it exits.
 - A step that runs longer than `stepTimeoutSeconds` fails.
 - If the program prints in a different order from run to run (work done in parallel), `record` says so; give each step a smaller input.
 

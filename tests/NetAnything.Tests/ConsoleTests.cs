@@ -163,18 +163,23 @@ public class ConsoleTests
         Assert.Contains("+file: out/blob.bin sha256 ", output);
     }
 
-    [Fact]
-    public async Task A_link_the_program_makes_is_never_followed()
+    [Theory]
+    [InlineData("link")]
+    [InlineData("swap-out")]
+    public async Task A_link_the_program_makes_is_never_followed(string command)
     {
         var outside = Directory.CreateTempSubdirectory("net-anything-outside-").FullName;
         File.WriteAllText(Path.Combine(outside, "precious.txt"), "keep me");
-        using var repo = RepoWith($$"""[ { "id": "link", "args": ["link", "{{outside.Replace("\\", "/")}}"] } ]""");
+        using var repo = RepoWith($$"""[ { "id": "link", "args": ["{{command}}", "{{outside.Replace("\\", "/")}}"] } ]""");
 
         var (exitCode, output) = await repo.Run("", "record");
 
         Assert.True(exitCode == 0, output);
         Assert.Equal("keep me", File.ReadAllText(Path.Combine(outside, "precious.txt")));
         Assert.DoesNotContain("precious", repo.Read(".netanything/recording.json"));
+        // The folder is a real folder again, with what it held before.
+        Assert.Equal("seed\n", repo.Read("out/seed.txt"));
+        Assert.False(new DirectoryInfo(Path.Combine(repo.Path, "out")).Attributes.HasFlag(FileAttributes.ReparsePoint));
         Directory.Delete(outside, recursive: true);
     }
 

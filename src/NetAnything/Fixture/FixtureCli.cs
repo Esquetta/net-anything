@@ -9,6 +9,20 @@ namespace NetAnything.Fixture;
 /// </summary>
 public static class FixtureCli
 {
+    // A junction on Windows (no special rights needed), a symbolic link elsewhere.
+    private static void Link(string path, string target)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var mklink = Process.Start(new ProcessStartInfo("cmd", ["/c", "mklink", "/J", path, target]) { RedirectStandardOutput = true, UseShellExecute = false })!;
+            mklink.WaitForExit();
+        }
+        else
+        {
+            Directory.CreateSymbolicLink(path, target);
+        }
+    }
+
     public static int Run(string[] args)
     {
         var variant = Environment.GetEnvironmentVariable(FixtureApp.VariantVariable) ?? "";
@@ -72,19 +86,15 @@ public static class FixtureCli
                 return 0;
 
             case ["link", var target]:
-                // A program that links its output folder elsewhere; the tool must never follow it.
-                var link = Path.Combine("out", "link");
+                // A program that links something in its output folder elsewhere; the tool must never follow it.
                 Directory.CreateDirectory("out");
-                if (OperatingSystem.IsWindows())
-                {
-                    using var mklink = Process.Start(new ProcessStartInfo("cmd", ["/c", "mklink", "/J", link, target]) { RedirectStandardOutput = true, UseShellExecute = false })!;
-                    mklink.WaitForExit();
-                }
-                else
-                {
-                    Directory.CreateSymbolicLink(link, target);
-                }
+                Link(Path.Combine("out", "link"), target);
+                return 0;
 
+            case ["swap-out", var target]:
+                // A program that replaces its whole output folder with a link elsewhere.
+                Directory.Delete("out", recursive: true);
+                Link("out", target);
                 return 0;
 
             case ["validate"]:

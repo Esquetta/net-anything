@@ -152,16 +152,19 @@ public static partial class AppRun
     /// <summary>Stops the app the tool started. Called when the tool itself is interrupted, so that the app does not keep its port.</summary>
     public static void KillRunningApp()
     {
+        _stopping = true;
         try
         {
             _running?.Kill(entireProcessTree: true);
         }
-        catch (InvalidOperationException)
+        catch (Exception error) when (error is InvalidOperationException or AggregateException or System.ComponentModel.Win32Exception)
         {
-            // It had already exited.
+            // It had already exited, or part of its tree could not be stopped; the folders are put back regardless.
         }
-
-        RestoreWatchedFiles();
+        finally
+        {
+            RestoreWatchedFiles();
+        }
     }
 
     // An app left running on the address would answer instead of the code under test.

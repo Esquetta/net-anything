@@ -98,6 +98,15 @@ public static partial class AppRun
     }
 
     private static WatchedFiles? _watched;
+    private static volatile bool _stopping;
+
+    private static void ThrowIfStopping()
+    {
+        if (_stopping)
+        {
+            throw new ToolException("The tool was interrupted.");
+        }
+    }
 
     /// <summary>Puts back the folders a console run changed. Called when the tool is interrupted: the originals are only in memory.</summary>
     private static void RestoreWatchedFiles()
@@ -161,6 +170,8 @@ public static partial class AppRun
         start.Environment["DOTNET_NOLOGO"] = "1";
         start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
 
+        // Once the tool is interrupted no new run may start: it would write while the folders are being put back.
+        ThrowIfStopping();
         Process process;
         try
         {
@@ -176,6 +187,12 @@ public static partial class AppRun
             _running = process;
             try
             {
+                if (_stopping)
+                {
+                    process.Kill(entireProcessTree: true);
+                    ThrowIfStopping();
+                }
+
                 // One limit for the whole run: writing input the program never reads, waiting for it, and reading
                 // output that a child it left behind may keep open.
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(config.StepTimeoutSeconds));
@@ -246,17 +263,19 @@ public static partial class AppRun
             _folders = [.. folders.Select(folder => Path.GetFullPath(Path.Combine(_repo, folder))).Distinct(StringComparer.OrdinalIgnoreCase)];
             foreach (var folder in _folders)
             {
-                // The folder, or a folder on the way to it, must not itself lead somewhere else.
-                for (var part = folder; part.Length > _repo.Length; part = Path.GetDirectoryName(part)!)
+                if (LeadsElsewhere(folder))
                 {
-                    if (IsLink(part))
-                    {
-                        throw new ToolException($"{Path.GetRelativePath(_repo, part)} is a link. List folders that are inside the repository, not links to elsewhere.");
-                    }
+                    throw new ToolException($"{Path.GetRelativePath(_repo, folder)} is, or is inside, a link. List folders that are inside the repository, not links to elsewhere.");
                 }
             }
 
-            _original = Read();
+            var (original, unreadable) = Read();
+            if (unreadable.Count > 0)
+            {
+                throw new ToolException($"These files could not be read before the run: {string.Join(", ", unreadable)}.");
+            }
+
+            _original = original;
             _originalFolders = [.. Entries().Where(entry => entry.Kind == EntryKind.Folder).Select(entry => entry.Path)];
             _originalLinks = [.. Entries().Where(entry => entry.Kind == EntryKind.Link).Select(entry => entry.Path)];
             _last = _original;
@@ -264,14 +283,56 @@ public static partial class AppRun
 
         private enum EntryKind { File, Folder, Link }
 
-        private static bool IsLink(string path) =>
-            (File.Exists(path) || Directory.Exists(path)) && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint);
+        // A symbolic link or a junction, also one whose target is gone. Read without following it.
+        private static bool IsLink(string path)
+        {
+            var info = new FileInfo(path);
+            try
+            {
+                return info.LinkTarget is not null || ((int)info.Attributes != -1 && info.Attributes.HasFlag(FileAttributes.ReparsePoint));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Something there that cannot even be inspected is treated as a link: never entered, never written through.
+                return true;
+            }
+        }
 
-        // Everything in the folders, without going into links. Overlapping folders yield an entry once.
+        // True when the path, or a folder between it and the repository, is a link: writing there could land elsewhere.
+        private bool LeadsElsewhere(string path)
+        {
+            for (var part = path; part.Length > _repo.Length; part = Path.GetDirectoryName(part)!)
+            {
+                if (IsLink(part))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        // Everything in the folders, without going into links. A listed folder the program replaced with a link is
+        // itself a link entry. Overlapping folders yield an entry once.
         private IEnumerable<(string Path, EntryKind Kind)> Entries()
         {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var pending = new Stack<string>(_folders.Where(Directory.Exists));
+            var pending = new Stack<string>();
+            foreach (var folder in _folders)
+            {
+                if (LeadsElsewhere(folder))
+                {
+                    if (IsLink(folder) && seen.Add(folder))
+                    {
+                        yield return (folder, EntryKind.Link);
+                    }
+                }
+                else if (Directory.Exists(folder))
+                {
+                    pending.Push(folder);
+                }
+            }
+
             while (pending.TryPop(out var folder))
             {
                 if (!seen.Add(folder))
@@ -308,9 +369,9 @@ public static partial class AppRun
                 return null;
             }
 
-            var now = Read();
-            var changes = new List<string>();
-            foreach (var path in _last.Keys.Union(now.Keys).Order(StringComparer.Ordinal))
+            var (now, unreadable) = Read();
+            var changes = unreadable.Select(path => $"{path} could not be read").ToList();
+            foreach (var path in _last.Keys.Union(now.Keys).Except(unreadable).Order(StringComparer.Ordinal))
             {
                 var before = _last.GetValueOrDefault(path);
                 var after = now.GetValueOrDefault(path);
@@ -364,11 +425,14 @@ public static partial class AppRun
             }
 
             // Links the run made are removed as links; what they point to is never touched.
-            foreach (var link in Entries().Where(entry => entry.Kind == EntryKind.Link && !_originalLinks.Contains(entry.Path)).Select(entry => entry.Path).ToList())
+            var entries = new List<(string Path, EntryKind Kind)>();
+            Try(_repo, () => entries = [.. Entries()]);
+            foreach (var link in entries.Where(entry => entry.Kind == EntryKind.Link && !_originalLinks.Contains(entry.Path)).Select(entry => entry.Path))
             {
                 Try(link, () =>
                 {
-                    if (Directory.Exists(link))
+                    var attributes = new FileInfo(link).Attributes;
+                    if ((int)attributes != -1 && attributes.HasFlag(FileAttributes.Directory))
                     {
                         Directory.Delete(link);
                     }
@@ -379,28 +443,32 @@ public static partial class AppRun
                 });
             }
 
-            var now = Read();
+            var (now, unreadable) = Read();
+            failed.AddRange(unreadable);
             foreach (var path in now.Keys.Except(_original.Keys))
             {
-                Try(Path.Combine(_repo, path), () => File.Delete(Path.Combine(_repo, path)));
+                var full = Path.Combine(_repo, path);
+                Try(full, () => WithoutLinks(full, () => File.Delete(full)));
             }
 
             foreach (var (path, content) in _original)
             {
-                if (!now.TryGetValue(path, out var current) || !current.AsSpan().SequenceEqual(content))
+                if (!unreadable.Contains(path) && (!now.TryGetValue(path, out var current) || !current.AsSpan().SequenceEqual(content)))
                 {
                     var full = Path.Combine(_repo, path);
-                    Try(full, () =>
+                    Try(full, () => WithoutLinks(full, () =>
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
                         File.WriteAllBytes(full, content);
-                    });
+                    }));
                 }
             }
 
             // Folders the run created go too, deepest first.
-            foreach (var folder in Entries().Where(entry => entry.Kind == EntryKind.Folder && !_originalFolders.Contains(entry.Path))
-                .Select(entry => entry.Path).OrderByDescending(folder => folder.Length).ToList())
+            entries = [];
+            Try(_repo, () => entries = [.. Entries()]);
+            foreach (var folder in entries.Where(entry => entry.Kind == EntryKind.Folder && !_originalFolders.Contains(entry.Path))
+                .Select(entry => entry.Path).OrderByDescending(folder => folder.Length))
             {
                 Try(folder, () =>
                 {
@@ -413,12 +481,40 @@ public static partial class AppRun
 
             if (failed.Count > 0)
             {
-                throw new ToolException($"These files could not be put back as they were before the run: {string.Join(", ", failed)}. Restore them from git or your backup.");
+                throw new ToolException($"These files could not be put back as they were before the run: {string.Join(", ", failed.Distinct())}. Restore them from git or your backup.");
             }
         }
 
-        private Dictionary<string, byte[]> Read() =>
-            Entries().Where(entry => entry.Kind == EntryKind.File)
-                .ToDictionary(entry => Path.GetRelativePath(_repo, entry.Path).Replace('\\', '/'), entry => File.ReadAllBytes(entry.Path));
+        // Writing or deleting goes ahead only when nothing between the file and the repository is a link.
+        private void WithoutLinks(string path, Action action)
+        {
+            if (LeadsElsewhere(path))
+            {
+                throw new IOException($"{path} is behind a link");
+            }
+
+            action();
+        }
+
+        // Every file in the folders; one that cannot be read (still open, or gone) is named instead of stopping the rest.
+        private (Dictionary<string, byte[]> Files, List<string> Unreadable) Read()
+        {
+            var files = new Dictionary<string, byte[]>();
+            var unreadable = new List<string>();
+            foreach (var entry in Entries().Where(entry => entry.Kind == EntryKind.File))
+            {
+                var path = Path.GetRelativePath(_repo, entry.Path).Replace('\\', '/');
+                try
+                {
+                    files[path] = File.ReadAllBytes(entry.Path);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    unreadable.Add(path);
+                }
+            }
+
+            return (files, unreadable);
+        }
     }
 }
