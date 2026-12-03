@@ -120,6 +120,12 @@ public static class FixtureCli
                 Console.Error.WriteLine(variant == "cli-warning" ? "warning: disk almost full" : "warning: cache is cold");
                 throw new InvalidOperationException($"crashed at {DateTime.Now:O}");
 
+            case ["drop", var name]:
+                // A trigger for the worker fixture: a file in the folder it watches.
+                Directory.CreateDirectory("inbox");
+                File.WriteAllText(Path.Combine("inbox", name + ".txt"), name);
+                return 0;
+
             case ["slow"]:
                 if (variant == "cli-slow")
                 {

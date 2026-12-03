@@ -44,6 +44,12 @@ public sealed class TargetRepo : IDisposable
 
     private readonly string? _databaseFile;
 
+    /// <summary>The SQLite file of a repo made with a database, for configs written by a test.</summary>
+    public string? DatabaseFile => _databaseFile;
+
+    /// <summary>The address of the "real service" of a repo made with one.</summary>
+    public string? UpstreamUrl { get; }
+
     private readonly Microsoft.AspNetCore.Builder.WebApplication? _upstream;
     private readonly System.Collections.Concurrent.ConcurrentBag<string> _upstreamCalls = [];
 
@@ -76,6 +82,7 @@ public sealed class TargetRepo : IDisposable
         var toolDll = ToolDll;
         var upstreamUrl = $"http://127.0.0.1:{FreePort()}";
         _upstream = withUpstream ? StartUpstream(upstreamUrl) : null;
+        UpstreamUrl = withUpstream ? upstreamUrl : null;
         var standIns = withUpstream ? $$"""  "standIns": [ { "name": "rates", "upstream": "{{upstreamUrl}}" } ],""" : "";
         var environment = withUpstream ? """, "environment": { "FIXTURE_UPSTREAM": "{standIn:rates}" }""" : "";
         _databaseFile = withDatabase ? Path + "-fixture.db" : null;

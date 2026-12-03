@@ -127,10 +127,12 @@ public static partial class Commands
         var current = (await AppRun.ReplayAsync(workspace, appEnvironment, workspace.Outgoing, changedApp: true)).Responses;
         var allDiffs = Behaviour.Diff(recording.Steps, Behaviour.Views(current, rules, compare, current: true));
 
-        // The starting data is not a request, so it is not counted as a step; when it differs, that is said apart.
-        var stepIds = recording.Steps.Select(step => step.Id).Where(id => id != Response.StartStep).ToList();
+        // The starting data and a worker's stop are not steps, so they are not counted; when they differ, that is said apart.
+        var stepIds = recording.Steps.Select(step => step.Id).Where(id => id is not (Response.StartStep or Response.EndStep)).ToList();
         var startDiffers = allDiffs.Any(diff => diff.StepId == Response.StartStep);
-        output.WriteLine($"{stepIds.Count - allDiffs.Count(diff => stepIds.Contains(diff.StepId))}/{stepIds.Count} steps match{(startDiffers ? "; the starting data differs" : "")}.");
+        var endDiffers = allDiffs.Any(diff => diff.StepId == Response.EndStep);
+        output.WriteLine($"{stepIds.Count - allDiffs.Count(diff => stepIds.Contains(diff.StepId))}/{stepIds.Count} steps match"
+            + (startDiffers ? "; the starting data differs" : "") + (endDiffers ? "; what the worker does while stopping differs" : "") + ".");
         WriteIncomparable(output, rules, compare);
 
         var requests = workspace.Requests;

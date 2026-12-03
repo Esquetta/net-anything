@@ -3,7 +3,9 @@ namespace NetAnything;
 /// <summary>
 /// One response as it came off the wire. Never written to disk: it can hold cookies and tokens. For a run of a console
 /// program, <see cref="Status"/> is the exit code, <see cref="Body"/> standard output, <see cref="Stderr"/> standard
-/// error (never null for a run) and <see cref="Files"/> what changed in the folders the config lists.
+/// error (never null for a run) and <see cref="Files"/> what changed in the folders the config lists. For a worker,
+/// <see cref="Log"/> holds the log lines the config asks to compare, and <see cref="Trigger"/> marks a step that ran
+/// a command to set the worker going: only what the worker did then is compared.
 /// </summary>
 public sealed record Response(
     string StepId,
@@ -16,10 +18,18 @@ public sealed record Response(
     IReadOnlyList<string>? Database = null,
     IReadOnlyList<string>? Outgoing = null,
     string? Stderr = null,
-    IReadOnlyList<string>? Files = null)
+    IReadOnlyList<string>? Files = null,
+    IReadOnlyList<string>? Log = null,
+    bool Trigger = false)
 {
     /// <summary>Id of the pseudo-step that holds the data the app starts with, before any request.</summary>
     public const string StartStep = "(start)";
+
+    /// <summary>Id of the pseudo-step that holds what a worker did while it was asked to stop.</summary>
+    public const string EndStep = "(end)";
+
+    /// <summary>True for a step whose own answer is not behaviour: the starting data, a worker's stop, a trigger command.</summary>
+    public bool HasNoAnswer => StepId is StartStep or EndStep || Trigger;
 
     public bool IsRun => Stderr is not null;
 }

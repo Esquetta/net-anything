@@ -146,6 +146,18 @@ public sealed class StandIns : IAsyncDisposable
     }
 
     /// <summary>The calls the app made since the last time this was asked, one line each, in the order they arrived.</summary>
+    /// <summary>How many calls arrived since the last <see cref="TakeCalls"/>, without taking them.</summary>
+    public int PendingCalls
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _calls.Count;
+            }
+        }
+    }
+
     public IReadOnlyList<string> TakeCalls()
     {
         lock (_gate)

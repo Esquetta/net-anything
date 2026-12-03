@@ -66,8 +66,8 @@ public static partial class Doctor
 
         if (config is not null)
         {
-            // A console program listens on nothing.
-            Report("address", () => config.IsConsole ? null : AppRun.IsAddressFree(config)
+            // A console program, or a worker without a web endpoint, listens on nothing.
+            Report("address", () => config.BaseUrl is null ? null : AppRun.IsAddressFree(config)
                 ? $"{config.BaseUrl} is free"
                 : throw new ToolException($"something is already answering on {config.BaseUrl}. Stop it; the tool starts the app itself."));
             Report("database", () =>

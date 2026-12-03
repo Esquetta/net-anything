@@ -40,6 +40,11 @@ public static partial class AppRun
             return await RunConsoleAsync(workspace, config, appEnvironment, storedAnswers);
         }
 
+        if (config.IsWorker)
+        {
+            return await RunWorkerAsync(workspace, config, appEnvironment, storedAnswers);
+        }
+
         var requests = workspace.Requests;
         var databases = new Databases(config, appEnvironment, workspace.RepoDirectory);
         RequireNothingListening(config);
@@ -218,7 +223,7 @@ public static partial class AppRun
         }
     }
 
-    private static Process Start(StartConfig command, Config config, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment, Func<string, string> expandStandIns, AppOutput? printed = null)
+    private static Process Start(StartConfig command, Config config, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment, Func<string, string> expandStandIns, AppOutput? printed = null, Action<string>? onLine = null)
     {
         string Expand(string value) => expandStandIns(value.Replace("{baseUrl}", config.BaseUrl ?? ""));
 
@@ -247,8 +252,17 @@ public static partial class AppRun
             var process = Process.Start(start) ?? throw new ToolException($"'{command.Command}' did not start.");
             // The output is not part of the recording. It is drained so that a full pipe cannot block the app,
             // and its last lines are kept in memory in case the run fails.
-            process.OutputDataReceived += (_, line) => printed?.Keep(line.Data);
-            process.ErrorDataReceived += (_, line) => printed?.Keep(line.Data);
+            void Received(string? line)
+            {
+                printed?.Keep(line);
+                if (line is not null)
+                {
+                    onLine?.Invoke(line);
+                }
+            }
+
+            process.OutputDataReceived += (_, line) => Received(line.Data);
+            process.ErrorDataReceived += (_, line) => Received(line.Data);
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
             process.StandardInput.Close();

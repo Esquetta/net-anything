@@ -29,12 +29,18 @@ public sealed record Config(
     string Kind = Config.Http,
     string[]? Files = null,
     int StepTimeoutSeconds = 60,
-    StartConfig? Build = null)
+    StartConfig? Build = null,
+    string ReadyLog = "Application started.",
+    int QuietMilliseconds = 2000,
+    string? CompareLog = null)
 {
     public const string Http = "http";
     public const string Console = "console";
+    public const string Worker = "worker";
 
     public bool IsConsole => Kind == Console;
+
+    public bool IsWorker => Kind == Worker;
 }
 
 /// <summary>An HTTP request (<see cref="Method"/>, <see cref="Path"/> and what goes with them) or one run of a console program (<see cref="Args"/>, <see cref="Stdin"/>, <see cref="Environment"/>).</summary>
@@ -49,7 +55,9 @@ public sealed record RequestStep(
     Dictionary<string, string>? Headers = null,
     string[]? Args = null,
     string? Stdin = null,
-    Dictionary<string, string>? Environment = null);
+    Dictionary<string, string>? Environment = null,
+    StartConfig? Run = null,
+    string? WaitForLog = null);
 
 /// <param name="Format">Version of the comparable form the steps are stored in; a recording in another form cannot be gated.</param>
 public sealed record Recording(StepView[] Steps, int Format = 0)
@@ -96,12 +104,12 @@ public sealed class Workspace(string repoDirectory)
         get
         {
             var config = Read<Config>("config.json");
-            if (config.Kind is not (Config.Http or Config.Console))
+            if (config.Kind is not (Config.Http or Config.Console or Config.Worker))
             {
-                throw new ToolException($"{FolderName}/config.json has kind '{config.Kind}'; it can be '{Config.Http}' or '{Config.Console}'.");
+                throw new ToolException($"{FolderName}/config.json has kind '{config.Kind}'; it can be '{Config.Http}', '{Config.Console}' or '{Config.Worker}'.");
             }
 
-            if (!config.IsConsole && config.BaseUrl is null)
+            if (config.Kind == Config.Http && config.BaseUrl is null)
             {
                 throw new ToolException($"{FolderName}/config.json needs a baseUrl for an app that answers HTTP.");
             }
@@ -111,9 +119,14 @@ public sealed class Workspace(string repoDirectory)
                 throw new ToolException($"{FolderName}/config.json has a baseUrl, but a console program has no address.");
             }
 
-            if (!config.IsConsole && (config.Files is not null || config.Build is not null))
+            if (config.Kind == Config.Http && (config.Files is not null || config.Build is not null))
             {
-                throw new ToolException($"{FolderName}/config.json has files or a build command, which are for console programs only.");
+                throw new ToolException($"{FolderName}/config.json has files or a build command, which are for console programs and workers.");
+            }
+
+            if (!config.IsWorker && (config.CompareLog is not null || config.QuietMilliseconds != 2000 || config.ReadyLog != "Application started."))
+            {
+                throw new ToolException($"{FolderName}/config.json has readyLog, quietMilliseconds or compareLog, which are for workers only.");
             }
 
             foreach (var folder in config.Files ?? [])
@@ -146,20 +159,35 @@ public sealed class Workspace(string repoDirectory)
             }
 
             // A step of the other kind would be half ignored: a console run has no method, a request no arguments.
-            var console = Config.IsConsole;
-            var wrongKind = steps.FirstOrDefault(step => console
-                ? step.Method is not null || step.Path is not null || step.Form is not null || step.AntiforgeryFrom is not null || step.Body is not null || step.Headers is not null
-                : step.Method is null || step.Path is null || step.Args is not null || step.Stdin is not null || step.Environment is not null);
-            if (wrongKind is not null)
+            var config = Config;
+            static bool IsRequest(RequestStep step) => step.Method is not null && step.Path is not null;
+            static bool HasRequestParts(RequestStep step) =>
+                step.Method is not null || step.Path is not null || step.Form is not null || step.AntiforgeryFrom is not null || step.Body is not null || step.Headers is not null;
+            foreach (var step in steps)
             {
-                throw new ToolException(console
-                    ? $"{FolderName}/requests.json step '{wrongKind.Id}' has a method, path, form, body or headers; a step of a console program has args, stdin and environment."
-                    : $"{FolderName}/requests.json step '{wrongKind.Id}' needs a method and a path, and cannot have args, stdin or environment, which are for console programs.");
+                var problem = config.Kind switch
+                {
+                    Config.Console when HasRequestParts(step) || step.Run is not null || step.WaitForLog is not null =>
+                        "a step of a console program has args, stdin, environment and capture, not a method, path, form, body, headers, run or waitForLog",
+                    Config.Worker when step.Args is not null || step.Environment is not null =>
+                        "a step of a worker has a run command (with its own args and environment) or a request",
+                    Config.Worker when (step.Run is null) == !IsRequest(step) || (step.Run is not null && HasRequestParts(step)) =>
+                        "a step of a worker has either a run command or a method and a path, not both and not neither",
+                    Config.Worker when IsRequest(step) && config.BaseUrl is null =>
+                        "a step of a worker that sends a request needs a baseUrl in config.json",
+                    Config.Http when !IsRequest(step) || step.Args is not null || step.Stdin is not null || step.Environment is not null || step.Run is not null || step.WaitForLog is not null =>
+                        "a step of an app that answers HTTP needs a method and a path, and has no args, stdin, environment, run or waitForLog",
+                    _ => null,
+                };
+                if (problem is not null)
+                {
+                    throw new ToolException($"{FolderName}/requests.json step '{step.Id}': {problem}.");
+                }
             }
 
-            if (steps.Any(step => step.Id == Response.StartStep))
+            if (steps.Any(step => step.Id is Response.StartStep or Response.EndStep))
             {
-                throw new ToolException($"{FolderName}/requests.json must not use the step id '{Response.StartStep}'; the tool uses it for the starting data.");
+                throw new ToolException($"{FolderName}/requests.json must not use the step id '{Response.StartStep}' or '{Response.EndStep}'; the tool uses them for the starting data and for what a worker does while stopping.");
             }
 
             var duplicate = steps.GroupBy(step => step.Id).FirstOrDefault(group => group.Count() > 1);

@@ -22,7 +22,7 @@ public static partial class Behaviour
         }
 
         // The starting data is not a response; it has no status of its own.
-        List<string> lines = response.StepId == Response.StartStep ? [] : [$"status: {response.Status}"];
+        List<string> lines = response.HasNoAnswer ? [] : [$"status: {response.Status}"];
         // An error page the server made is compared by status alone when the config says so; an empty body counts
         // as one, because the new stack answers with nothing where the old one sent its own page.
         var serverMade = compare?.StatusOnlyServerPages == true && response.Status >= 400 && response.BodySha256 is null && CrossStack.IsServerMade(response.Body, current);
@@ -38,6 +38,9 @@ public static partial class Behaviour
         lines.AddRange((response.Database ?? []).Select(change => "database: " + Scrub(change, "database", response, rules)).Order(StringComparer.Ordinal));
         // Calls stay in the order they were made: capture before confirm is not the same as confirm before capture.
         lines.AddRange((response.Outgoing ?? []).Select(call => "outgoing: " + Scrub(call, "outgoing", response, rules)));
+        // A worker's files and the log lines the config asks for.
+        lines.AddRange((response.Files ?? []).Select(change => "file: " + Scrub(change, "body", response, rules)));
+        lines.AddRange((response.Log ?? []).Select(line => "log: " + Scrub(line, "body", response, rules)));
 
         // Errors are compared by type; the message and the stack trace are not behaviour.
         var exceptionType = response.Status >= 500 ? ExceptionType().Match(response.Body ?? "") : Match.Empty;
@@ -63,7 +66,7 @@ public static partial class Behaviour
         {
             lines.Add($"body-sha256: {response.BodySha256}");
         }
-        else if (response.StepId != Response.StartStep)
+        else if (!response.HasNoAnswer)
         {
             var body = Scrub(response.Body ?? "", "body", response, rules);
             var isHtml = response.Headers.GetValueOrDefault("content-type", "").Contains("html", StringComparison.OrdinalIgnoreCase);
@@ -299,7 +302,7 @@ public static partial class Behaviour
 
     // For a console run, "body" is all it printed and the files it changed.
     private static IEnumerable<string> Texts(ScrubRule rule, Response response) =>
-        (rule.In.Contains("body") ? new[] { response.Body, response.Stderr }.OfType<string>().Concat(response.Files ?? []) : [])
+        (rule.In.Contains("body") ? new[] { response.Body, response.Stderr }.OfType<string>().Concat(response.Files ?? []).Concat(response.Log ?? []) : [])
         .Concat(rule.In.Contains("database") ? response.Database ?? [] : [])
         .Concat(rule.In.Contains("outgoing") ? response.Outgoing ?? [] : []);
 

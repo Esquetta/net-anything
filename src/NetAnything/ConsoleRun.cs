@@ -11,39 +11,12 @@ public static partial class AppRun
     private static async Task<RunResult> RunConsoleAsync(Workspace workspace, Config config, IReadOnlyDictionary<string, string>? appEnvironment, IReadOnlyList<Exchange>? storedAnswers)
     {
         var requests = workspace.Requests;
-        if (config.Build is not null)
-        {
-            // dotnet run builds first and prints the build's warnings with the program's output; building separately
-            // keeps them out of the recording.
-            var printed = new AppOutput();
-            using var build = Start(config.Build, config, workspace.RepoDirectory, appEnvironment, value => value, printed);
-            _running = build;
-            try
-            {
-                // For a console program readyTimeoutSeconds is how long the build may take.
-                await build.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(config.ReadyTimeoutSeconds));
-            }
-            catch (TimeoutException)
-            {
-                build.Kill(entireProcessTree: true);
-                throw new AppStartException($"The program could not be built: the build command did not finish within {config.ReadyTimeoutSeconds} seconds (readyTimeoutSeconds).") { AppOutput = printed.Lines() };
-            }
-            finally
-            {
-                _running = null;
-            }
-
-            if (build.ExitCode != 0)
-            {
-                throw new AppStartException($"The program could not be built: the build command exited with code {build.ExitCode}.") { AppOutput = printed.Lines() };
-            }
-        }
-
+        await BuildAsync(workspace, config, appEnvironment);
         var databases = new Databases(config, appEnvironment, workspace.RepoDirectory);
         await ResetDatabasesAsync(config, databases, workspace.RepoDirectory, appEnvironment);
         await using var standIns = await StandIns.StartAsync(config, storedAnswers);
         var files = new WatchedFiles(workspace.RepoDirectory, config.Files ?? []);
-        _watched = files;
+        Watched.TryAdd(files, 0);
         try
         {
             var responses = new List<Response>();
@@ -92,7 +65,7 @@ public static partial class AppRun
             // The next run, and the user's working tree, must find the folders as they were.
             lock (RestoreGate)
             {
-                if (Interlocked.Exchange(ref _watched, null) == files)
+                if (Watched.TryRemove(files, out _))
                 {
                     files.Restore();
                 }
@@ -100,7 +73,9 @@ public static partial class AppRun
         }
     }
 
-    private static WatchedFiles? _watched;
+    // Every run under way puts its own folders back; on Ctrl+C the handler takes them all. A set, not one field:
+    // the tool's own tests run several at once in one process.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<WatchedFiles, byte> Watched = new();
     private static volatile bool _stopping;
 
     private static void ThrowIfStopping()
@@ -129,13 +104,51 @@ public static partial class AppRun
             {
                 try
                 {
-                    Interlocked.Exchange(ref _watched, null)?.Restore();
+                    foreach (var files in Watched.Keys)
+                    {
+                        if (Watched.TryRemove(files, out _))
+                        {
+                            files.Restore();
+                        }
+                    }
                 }
                 catch (Exception problem)
                 {
                     Console.Error.WriteLine(problem.Message);
                 }
             }
+        }
+    }
+
+    // dotnet run builds first and prints the build's warnings with the program's output; building separately keeps
+    // them out of the recording. readyTimeoutSeconds is how long the build may take.
+    private static async Task BuildAsync(Workspace workspace, Config config, IReadOnlyDictionary<string, string>? appEnvironment)
+    {
+        if (config.Build is null)
+        {
+            return;
+        }
+
+        var printed = new AppOutput();
+        using var build = Start(config.Build, config, workspace.RepoDirectory, appEnvironment, value => value, printed);
+        _running = build;
+        try
+        {
+            await build.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(config.ReadyTimeoutSeconds));
+        }
+        catch (TimeoutException)
+        {
+            build.Kill(entireProcessTree: true);
+            throw new AppStartException($"The program could not be built: the build command did not finish within {config.ReadyTimeoutSeconds} seconds (readyTimeoutSeconds).") { AppOutput = printed.Lines() };
+        }
+        finally
+        {
+            _running = null;
+        }
+
+        if (build.ExitCode != 0)
+        {
+            throw new AppStartException($"The program could not be built: the build command exited with code {build.ExitCode}.") { AppOutput = printed.Lines() };
         }
     }
 
@@ -389,6 +402,26 @@ public static partial class AppRun
                     }
                 }
             }
+        }
+
+        /// <summary>A cheap summary of the folders (names, sizes, write times), to see whether anything is still changing.</summary>
+        public string Fingerprint()
+        {
+            var parts = new List<string>();
+            foreach (var (path, kind) in Entries(parts))
+            {
+                if (kind == EntryKind.File)
+                {
+                    var info = new FileInfo(path);
+                    parts.Add(info.Exists ? $"{path}|{info.Length}|{info.LastWriteTimeUtc.Ticks}" : path);
+                }
+                else
+                {
+                    parts.Add($"{path}|{kind}");
+                }
+            }
+
+            return string.Join('\n', parts);
         }
 
         public IReadOnlyList<string>? TakeChanges()

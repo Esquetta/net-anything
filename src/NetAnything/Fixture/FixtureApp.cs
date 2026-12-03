@@ -198,7 +198,7 @@ public static class FixtureApp
         return 0;
     }
 
-    private static void Execute(string? connectionString, string sql, params (string Name, object Value)[] parameters)
+    internal static void Execute(string? connectionString, string sql, params (string Name, object Value)[] parameters)
     {
         if (connectionString is null)
         {
