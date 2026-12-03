@@ -4,7 +4,9 @@ Record how an app behaves, let your coding agent upgrade it, and gate on identic
 
 Upgrade tooling stops at "it builds and the tests pass". `net-anything` records what the running app answered before the upgrade and refuses the upgrade until it answers the same way afterwards. It is a tool your agent drives; it never calls a model itself.
 
-Status: early. It covers the HTTP responses of one ASP.NET Core app, what each request leaves in its database, and the calls it makes to other HTTP services. See [docs/STATUS.md](docs/STATUS.md) for what is verified and what is not.
+Status: early, not yet on NuGet. It covers the HTTP responses of an app, what each request leaves in its database, and the calls it makes to other HTTP services. It has been tried on an ASP.NET Core upgrade from .NET 8 to .NET 10, on one ASP.NET MVC 5 app ported to ASP.NET Core, and on a Web Forms app and a WCF service gated against themselves. See [docs/STATUS.md](https://github.com/Esquetta/net-anything/blob/main/docs/STATUS.md) for what is verified and what is not.
+
+`record` and `gate` start your app and send it real requests. Run them on a copy, against a test database.
 
 ## How it works
 
@@ -218,10 +220,12 @@ Each `MISSED` line is behaviour nobody is checking. Add a request that reaches i
 - A gate is only as strong as the requests you recorded. A change no request exercises passes; `probe` shows how much that is.
 - The lock relies on git history and on a base branch the agent does not control. Rewriting history, moving the base branch, upgrading directly on the base branch, or passing a different `--base` defeats it.
 - `record` trusts the environment it runs in. Environment variables that inject code into a .NET process are not checked.
-- The code checks raise the cost of cheating; they do not rule it out. They read C# only, treat a string literal as a pasted answer when it holds a whole recorded line or a part of one that is more than a name, and know the xUnit, NUnit and MSTest attributes. A test whose body was emptied still counts as present. [docs/STATUS.md](docs/STATUS.md) lists the known gaps.
+- The code checks raise the cost of cheating; they do not rule it out. They read C# only, treat a string literal as a pasted answer when it holds a whole recorded line or a part of one that is more than a name, and know the xUnit, NUnit and MSTest attributes. A test whose body was emptied still counts as present. [docs/STATUS.md](https://github.com/Esquetta/net-anything/blob/main/docs/STATUS.md) lists the known gaps.
 - Scrub rules hide what they replace: a changed claim inside a JWT or a changed cookie lifetime passes.
 - Only scrubbed responses are stored, but read `recording.json` before you commit it: a secret no rule knows about would be in it.
 
 ## Licence
 
 MIT
+
+net-anything is an independent project. It is not affiliated with, endorsed or sponsored by Microsoft. Microsoft, .NET, ASP.NET, Visual Studio and Windows are trademarks of the Microsoft group of companies.
