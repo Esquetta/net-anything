@@ -219,8 +219,26 @@ public static partial class Behaviour
 
     public static string MachineName => MachineNameOverride.Value ?? Environment.MachineName;
 
-    private static string Pattern(ScrubRule rule) =>
-        rule.Pattern.Replace(MachineNameToken, MachineName.Length >= 3 ? Regex.Escape(MachineName) : "(?!)", StringComparison.Ordinal);
+    /// <summary>Stands for the UTC offset of the time zone of the machine the tool runs on, as "+03:00" or "+0300".</summary>
+    public const string LocalOffsetToken = "{localOffset}";
+
+    /// <summary>The time zone offset the token stands for. Tests set another one to act as a machine elsewhere.</summary>
+    internal static readonly AsyncLocal<TimeSpan?> LocalOffsetOverride = new();
+
+    private static string LocalOffset()
+    {
+        var offset = LocalOffsetOverride.Value ?? TimeZoneInfo.Local.GetUtcOffset(DateTime.Now);
+        var sign = offset < TimeSpan.Zero ? "-" : "+";
+        return $@"(?:\{sign}{offset:hh\:mm}|\{sign}{offset:hhmm})";
+    }
+
+    private static string Pattern(ScrubRule rule) => rule.Pattern
+        .Replace(MachineNameToken, MachineName.Length >= 3 ? Regex.Escape(MachineName) : "(?!)", StringComparison.Ordinal)
+        .Replace(LocalOffsetToken, LocalOffset(), StringComparison.Ordinal);
+
+    // A local time written with the machine's own UTC offset after it, as the clock rules see it before scrubbing.
+    private static bool ShowsLocalOffset(ScrubRule rule, Response response) =>
+        Texts(rule, response).Any(text => Regex.IsMatch(text, @"\d{2}:\d{2}(?:\.\d+)?(?: [AP]M)? ?" + LocalOffset()));
 
     // A rule without steps applies everywhere, except an incomparable rule: that one must name its steps.
     private static bool AppliesTo(ScrubRule rule, Response response) =>
@@ -316,5 +334,9 @@ public static partial class Behaviour
             @"\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2} [AP]M", "<DATETIME-12H>"), ShowsTheClock),
         new(new ScrubRule("Date and time rendered from the clock (en-US, 24-hour).", ["body"],
             @"\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2}(?! [AP]M)", "<DATETIME-24H>"), ShowsTheClock),
+        // After the clock rules, so that it only touches an offset next to a time they replaced. An offset that is
+        // not the machine's own stays compared, and so does one after a time that is data.
+        new(new ScrubRule("UTC offset of the machine's time zone after a local time: another machine can be in another time zone.", ["body", "outgoing"],
+            @"(<DATETIME(?:-12H|-24H)?>)( ?)" + LocalOffsetToken, "${1}${2}<LOCAL-OFFSET>"), ShowsLocalOffset),
     ];
 }

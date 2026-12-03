@@ -112,6 +112,30 @@ public class ComparisonTests
     }
 
     [Fact]
+    public void A_local_time_matches_on_a_machine_in_another_time_zone()
+    {
+        static Response Page(string time) => Html("order", 200, $"<p>Placed {time}</p><p>Since 2020-01-01T00:00:00+03:00</p>");
+        Behaviour.LocalOffsetOverride.Value = TimeSpan.FromHours(3);
+        var rules = Behaviour.ProposeRules([Page("11/30/2026 8:16:22 PM +03:00")], [Page("11/30/2026 8:16:29 PM +03:00")], []).Rules.ToArray();
+        var recorded = Behaviour.View(Page("11/30/2026 8:16:22 PM +03:00"), rules);
+        // The same machine: an app that starts writing UTC instead of local time is still seen.
+        var switchedToUtc = Behaviour.View(Page("11/30/2026 5:16:22 PM +00:00"), rules);
+
+        // A build server that runs in UTC.
+        Behaviour.LocalOffsetOverride.Value = TimeSpan.Zero;
+        var gated = Behaviour.View(Page("12/3/2026 7:00:00 AM +00:00"), rules);
+        var otherOffset = Behaviour.View(Page("12/3/2026 7:00:00 AM +05:00"), rules);
+        Behaviour.LocalOffsetOverride.Value = null;
+
+        Assert.Equal(recorded.Lines, gated.Lines);
+        Assert.NotEqual(recorded.Lines, switchedToUtc.Lines);
+        Assert.NotEqual(recorded.Lines, otherOffset.Lines);
+        // An offset that is not next to the clock stays as it was: it is data, not the machine's time zone.
+        Assert.Contains("2020-01-01T00:00:00+03:00", string.Join("\n", recorded.Lines));
+        Assert.DoesNotContain(rules, rule => rule.Pattern.Contains("03:00", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void The_machine_name_is_scrubbed_from_a_header()
     {
         static Response Run(string machine) =>
@@ -200,7 +224,8 @@ public class ComparisonTests
 
         var proposal = Behaviour.ProposeRules(run, run, []);
 
-        Assert.Single(proposal.Rules);
+        // The clock, and the machine's offset written after it.
+        Assert.Equal(["<DATETIME-12H>", "${1}${2}<LOCAL-OFFSET>"], proposal.Rules.Select(rule => rule.Replace));
     }
 
     [Fact]
