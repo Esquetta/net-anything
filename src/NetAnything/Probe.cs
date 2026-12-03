@@ -153,9 +153,15 @@ public static partial class Probe
     private static void RequireRelativeStart(Workspace workspace)
     {
         // probe plants its changes in the app that a gate would start.
-        var start = workspace.Config.StartAfter ?? workspace.Config.Start;
+        var config = workspace.Config;
         var root = Path.GetFullPath(workspace.RepoDirectory).Replace('\\', '/').TrimEnd('/');
-        string[] parts = [start.Command, start.WorkingDirectory ?? "", .. start.Args ?? []];
+        // A library is built and loaded from paths in the config; a program is started by a command.
+        StartConfig[] commands = [.. new[] { config.StartAfter ?? config.Start, config.Build }.OfType<StartConfig>()];
+        string[] parts =
+        [
+            .. commands.SelectMany(command => new[] { command.Command, command.WorkingDirectory ?? "" }.Concat(command.Args ?? [])),
+            .. new[] { config.AssemblyAfter ?? config.Assembly }.OfType<string>(),
+        ];
         if (parts.Any(value => value.Replace('\\', '/').Contains(root, StringComparison.OrdinalIgnoreCase)))
         {
             throw new ToolException("The start command uses an absolute path into this folder, so a copy would still run the code here. Use paths relative to the repository root.");

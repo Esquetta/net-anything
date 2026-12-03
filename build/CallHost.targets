@@ -1,0 +1,28 @@
+<Project>
+
+  <!--
+    Puts the call host, built for each runtime a library may target, next to the tool: callhost/<tf>/. The tool and
+    its tests import this; a packed tool carries the same folders in its publish output.
+  -->
+  <ItemGroup>
+    <CallHostFramework Include="net8.0;net9.0;net10.0" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <CallHostProject>$(MSBuildThisFileDirectory)../src/NetAnything.CallHost/NetAnything.CallHost.csproj</CallHostProject>
+  </PropertyGroup>
+
+  <Target Name="BuildCallHost" AfterTargets="Build">
+    <MSBuild Projects="$(CallHostProject)" Targets="Restore" Properties="CallHostRestore=true" />
+    <MSBuild Projects="$(CallHostProject)" Targets="Build"
+             Properties="TargetFramework=%(CallHostFramework.Identity);Configuration=$(Configuration);OutDir=$(ProjectDir)$(OutDir)callhost/%(CallHostFramework.Identity)/" />
+  </Target>
+
+  <Target Name="PublishCallHost" AfterTargets="Publish">
+    <ItemGroup>
+      <CallHostFile Include="$(ProjectDir)$(OutDir)callhost/**/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(CallHostFile)" DestinationFiles="@(CallHostFile->'$(PublishDir)callhost/%(RecursiveDir)%(Filename)%(Extension)')" />
+  </Target>
+
+</Project>

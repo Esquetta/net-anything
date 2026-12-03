@@ -163,7 +163,7 @@ public static partial class AppRun
         Response Failed(string error) => new(step.Id, 0, new Dictionary<string, string>(), [], null, Error: error, Stderr: "");
 
         var command = config.Start;
-        var start = new ProcessStartInfo(command.Command)
+        var start = new ProcessStartInfo(command!.Command)
         {
             WorkingDirectory = Path.GetFullPath(Path.Combine(repoDirectory, command.WorkingDirectory ?? ".")),
             RedirectStandardOutput = true,
@@ -177,7 +177,7 @@ public static partial class AppRun
         string stdin;
         try
         {
-            foreach (var arg in (command.Args ?? []).Select(expandStandIns).Concat((step.Args ?? []).Select(arg => Fill(arg, captured))))
+            foreach (var arg in (command.Args ?? []).Select(expandStandIns).Concat(step.ArgStrings.Select(arg => Fill(arg, captured))))
             {
                 start.ArgumentList.Add(arg);
             }

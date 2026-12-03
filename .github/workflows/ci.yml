@@ -16,9 +16,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # .NET 8 as well: the library tests call a .NET 8 build of their fixture on the .NET 8 runtime.
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+          dotnet-version: 8.0.x
 
       - name: Test
         run: dotnet test tests/NetAnything.Tests --logger "console;verbosity=normal"

@@ -45,13 +45,18 @@ public static partial class AppRun
             return await RunWorkerAsync(workspace, config, appEnvironment, storedAnswers);
         }
 
+        if (config.IsLibrary)
+        {
+            return await RunLibraryAsync(workspace, config, appEnvironment, storedAnswers, changedApp);
+        }
+
         var requests = workspace.Requests;
         var databases = new Databases(config, appEnvironment, workspace.RepoDirectory);
         RequireNothingListening(config);
         await ResetDatabasesAsync(config, databases, workspace.RepoDirectory, appEnvironment);
         await using var standIns = await StandIns.StartAsync(config, storedAnswers);
         var printed = new AppOutput();
-        using var process = Start(config.Start, config, workspace.RepoDirectory, appEnvironment, standIns.Expand, printed);
+        using var process = Start(config.Start!, config, workspace.RepoDirectory, appEnvironment, standIns.Expand, printed);
         _running = process;
         try
         {

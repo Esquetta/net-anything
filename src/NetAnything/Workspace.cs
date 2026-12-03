@@ -16,7 +16,7 @@ public sealed record StartConfig(
 /// <param name="StepTimeoutSeconds">Console only: a run that takes longer fails.</param>
 /// <param name="Build">Console only: run once before the steps, its output not recorded, so that <c>dotnet run --no-build</c> prints only what the program prints.</param>
 public sealed record Config(
-    StartConfig Start,
+    StartConfig? Start,
     string? BaseUrl = null,
     string ReadyPath = "/",
     int ReadyTimeoutSeconds = 60,
@@ -32,11 +32,18 @@ public sealed record Config(
     StartConfig? Build = null,
     string ReadyLog = "Application started.",
     int QuietMilliseconds = 2000,
-    string? CompareLog = null)
+    string? CompareLog = null,
+    string? Assembly = null,
+    string? AssemblyAfter = null,
+    string? Runtime = null,
+    string? RuntimeAfter = null)
 {
     public const string Http = "http";
     public const string Console = "console";
     public const string Worker = "worker";
+    public const string Library = "library";
+
+    public bool IsLibrary => Kind == Library;
 
     public bool IsConsole => Kind == Console;
 
@@ -53,11 +60,25 @@ public sealed record RequestStep(
     Dictionary<string, string>? Capture = null,
     string? Body = null,
     Dictionary<string, string>? Headers = null,
-    string[]? Args = null,
+    System.Text.Json.JsonElement[]? Args = null,
     string? Stdin = null,
     Dictionary<string, string>? Environment = null,
     StartConfig? Run = null,
-    string? WaitForLog = null);
+    string? WaitForLog = null,
+    string? New = null,
+    string? Call = null,
+    string? On = null,
+    string? Save = null,
+    string[]? Signature = null,
+    string? Culture = null)
+{
+    /// <summary>A console run's arguments, which are text.</summary>
+    public string[] ArgStrings => [.. (Args ?? []).Select(arg => arg.ValueKind == System.Text.Json.JsonValueKind.String
+        ? arg.GetString()!
+        : throw new ToolException($"{Workspace.FolderName}/requests.json step '{Id}': a console program's args are strings."))];
+
+    public bool IsCall => New is not null || Call is not null;
+}
 
 /// <param name="Format">Version of the comparable form the steps are stored in; a recording in another form cannot be gated.</param>
 public sealed record Recording(StepView[] Steps, int Format = 0)
@@ -117,9 +138,25 @@ public sealed class Workspace(string repoDirectory)
         get
         {
             var config = Read<Config>("config.json");
-            if (config.Kind is not (Config.Http or Config.Console or Config.Worker))
+            if (config.Kind is not (Config.Http or Config.Console or Config.Worker or Config.Library))
             {
-                throw new ToolException($"{FolderName}/config.json has kind '{config.Kind}'; it can be '{Config.Http}', '{Config.Console}' or '{Config.Worker}'.");
+                throw new ToolException($"{FolderName}/config.json has kind '{config.Kind}'; it can be '{Config.Http}', '{Config.Console}', '{Config.Worker}' or '{Config.Library}'.");
+            }
+
+            // A library has no start command and no address: the tool calls into the assembly the build produced.
+            if (config.IsLibrary && (config.Build is null || config.Assembly is null || config.Start is not null || config.BaseUrl is not null))
+            {
+                throw new ToolException($"{FolderName}/config.json for a library needs a build command and an assembly (and assemblyAfter when the upgrade builds elsewhere), and has no start command or baseUrl.");
+            }
+
+            if (!config.IsLibrary && config.Start is null)
+            {
+                throw new ToolException($"{FolderName}/config.json needs a start command.");
+            }
+
+            if (!config.IsLibrary && (config.Assembly ?? config.AssemblyAfter ?? config.Runtime ?? config.RuntimeAfter) is not null)
+            {
+                throw new ToolException($"{FolderName}/config.json has assembly, assemblyAfter, runtime or runtimeAfter, which are for libraries only.");
             }
 
             if (config.Kind == Config.Http && config.BaseUrl is null)
@@ -188,10 +225,18 @@ public sealed class Workspace(string repoDirectory)
             static bool IsRequest(RequestStep step) => step.Method is not null && step.Path is not null;
             static bool HasRequestParts(RequestStep step) =>
                 step.Method is not null || step.Path is not null || step.Form is not null || step.AntiforgeryFrom is not null || step.Body is not null || step.Headers is not null;
+            static bool HasCallParts(RequestStep step) =>
+                step.New is not null || step.Call is not null || step.On is not null || step.Save is not null || step.Signature is not null || step.Culture is not null;
             foreach (var step in steps)
             {
                 var problem = config.Kind switch
                 {
+                    Config.Library when (step.New is null) == (step.Call is null) || (step.On is not null && step.Call is null) =>
+                        "a step of a library is one call: new (a constructor) or call (a method or property), with on to call it on a saved object",
+                    Config.Library when HasRequestParts(step) || step.Run is not null || step.WaitForLog is not null || step.Stdin is not null || step.Environment is not null || step.Capture is not null =>
+                        "a step of a library has new or call, on, args, save, signature and culture, nothing else",
+                    not Config.Library when HasCallParts(step) =>
+                        "new, call, on, save, signature and culture are for steps of a library",
                     Config.Console when HasRequestParts(step) || step.Run is not null || step.WaitForLog is not null =>
                         "a step of a console program has args, stdin, environment and capture, not a method, path, form, body, headers, run or waitForLog",
                     Config.Worker when step.Args is not null || step.Environment is not null =>
@@ -212,6 +257,11 @@ public sealed class Workspace(string repoDirectory)
                 if (step.WaitForLog is not null)
                 {
                     LogPattern(step.WaitForLog);
+                }
+
+                if (config.IsConsole)
+                {
+                    _ = step.ArgStrings;
                 }
             }
 

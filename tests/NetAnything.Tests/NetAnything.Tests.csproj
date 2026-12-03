@@ -26,4 +26,15 @@
     <ProjectReference Include="..\..\src\NetAnything\NetAnything.csproj" />
   </ItemGroup>
 
+  <!-- The tool runs in this process during tests, so it looks for its call host here. -->
+  <Import Project="../../build/CallHost.targets" />
+
+  <!-- The library the tests record, built for .NET 8 and .NET 10 into fixture-library/<tf>/. -->
+  <Target Name="BuildFixtureLibrary" AfterTargets="Build">
+    <MSBuild Projects="../NetAnything.FixtureLibrary/NetAnything.FixtureLibrary.csproj" Targets="Restore" Properties="FixtureRestore=true" />
+    <MSBuild Projects="../NetAnything.FixtureLibrary/NetAnything.FixtureLibrary.csproj" Targets="Build"
+             Properties="TargetFramework=%(CallHostFramework.Identity);Configuration=$(Configuration);OutDir=$(ProjectDir)$(OutDir)fixture-library/%(CallHostFramework.Identity)/"
+             Condition="'%(CallHostFramework.Identity)' != 'net9.0'" />
+  </Target>
+
 </Project>

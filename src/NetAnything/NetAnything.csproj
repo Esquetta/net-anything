@@ -24,6 +24,8 @@
     <None Include="../../README.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 
+  <Import Project="../../build/CallHost.targets" />
+
   <ItemGroup>
     <!-- The built-in fixture app used by selftest is a small ASP.NET Core server. -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />

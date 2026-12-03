@@ -5,7 +5,8 @@ namespace NetAnything;
 /// program, <see cref="Status"/> is the exit code, <see cref="Body"/> standard output, <see cref="Stderr"/> standard
 /// error (never null for a run) and <see cref="Files"/> what changed in the folders the config lists. For a worker,
 /// <see cref="Log"/> holds the log lines the config asks to compare, and <see cref="Trigger"/> marks a step that ran
-/// a command to set the worker going: only what the worker did then is compared.
+/// a command to set the worker going: only what the worker did then is compared. For a call into a library,
+/// <see cref="Call"/> is set and <see cref="Body"/> holds the lines the call host wrote for it.
 /// </summary>
 public sealed record Response(
     string StepId,
@@ -20,7 +21,8 @@ public sealed record Response(
     string? Stderr = null,
     IReadOnlyList<string>? Files = null,
     IReadOnlyList<string>? Log = null,
-    bool Trigger = false)
+    bool Trigger = false,
+    bool Call = false)
 {
     /// <summary>Id of the pseudo-step that holds the data the app starts with, before any request.</summary>
     public const string StartStep = "(start)";

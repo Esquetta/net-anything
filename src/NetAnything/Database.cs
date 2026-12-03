@@ -35,7 +35,7 @@ public sealed partial class Databases
         foreach (var database in config.Databases ?? [])
         {
             var variable = database.ConnectionStringVariable;
-            if (new[] { config.Start.Environment, config.ResetDatabase?.Environment }.Any(environment => environment?.ContainsKey(variable) == true))
+            if (new[] { config.Start?.Environment, config.ResetDatabase?.Environment }.Any(environment => environment?.ContainsKey(variable) == true))
             {
                 // config.json is committed, and a connection string usually carries a password.
                 throw new ToolException($"{variable} must not be set in {Workspace.FolderName}/config.json, which is committed. Set it in the environment you run the tool in.");
@@ -59,7 +59,7 @@ public sealed partial class Databases
                         }
 
                         // The app resolves a relative path against its own working directory, so the tool must too.
-                        sqlite.DataSource = Path.GetFullPath(Path.Combine(repoDirectory, config.Start.WorkingDirectory ?? ".", sqlite.DataSource));
+                        sqlite.DataSource = Path.GetFullPath(Path.Combine(repoDirectory, config.Start?.WorkingDirectory ?? ".", sqlite.DataSource));
                         // No pooling: a pooled handle would keep the file locked while the reset command replaces it.
                         sqlite.Pooling = false;
                         sqlite.Mode = SqliteOpenMode.ReadOnly;

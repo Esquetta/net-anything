@@ -21,6 +21,16 @@ public static partial class Behaviour
             return RunView(response, rules);
         }
 
+        if (response.Call)
+        {
+            // The call host already wrote the call's lines (result, exception type, out values, what it printed).
+            List<string> call = [.. (response.Body ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => Scrub(line, "body", response, rules))];
+            call.AddRange((response.Files ?? []).Select(change => "file: " + Scrub(change, "body", response, rules)));
+            call.AddRange((response.Database ?? []).Select(change => "database: " + Scrub(change, "database", response, rules)).Order(StringComparer.Ordinal));
+            call.AddRange((response.Outgoing ?? []).Select(outgoing => "outgoing: " + Scrub(outgoing, "outgoing", response, rules)));
+            return new StepView(response.StepId, [.. call]);
+        }
+
         // The starting data is not a response; it has no status of its own.
         List<string> lines = response.HasNoAnswer ? [] : [$"status: {response.Status}"];
         // An error page the server made is compared by status alone when the config says so; an empty body counts

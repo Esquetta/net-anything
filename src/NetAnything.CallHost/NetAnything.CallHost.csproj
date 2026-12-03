@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Calls into a library under test, in a process of its own and on the library's own runtime. Built for every
+    runtime a library may target and shipped inside the tool, which picks one by the library's target framework.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>net8.0;net9.0;net10.0</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>net-anything-callhost</AssemblyName>
+    <RootNamespace>NetAnything.CallHost</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <!-- The latest patch of the runtime it was picked for, never a newer major: that difference is what an upgrade may change. -->
+    <RollForward>LatestPatch</RollForward>
+  </PropertyGroup>
+
+</Project>

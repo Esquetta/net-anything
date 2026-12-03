@@ -35,7 +35,7 @@ public static partial class AppRun
                 ThrowIfStopping();
                 // A tool started by a harness that ignores Ctrl+C would pass that on, and the worker could not be stopped gently.
                 WorkerSignal.AllowCtrlC();
-                process = Start(config.Start, config, workspace.RepoDirectory, appEnvironment, standIns.Expand, printed, log.Add);
+                process = Start(config.Start!, config, workspace.RepoDirectory, appEnvironment, standIns.Expand, printed, log.Add);
                 _running = process;
             }
 

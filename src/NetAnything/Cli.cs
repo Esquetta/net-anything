@@ -39,8 +39,15 @@ public static class Cli
                     return await McpServer.RunAsync();
                 case "selftest" when args.Length == 1:
                     return await Selftest.RunAsync(output);
+                case "calls" when args.Length == 1:
+                    foreach (var line in await AppRun.DescribeLibraryAsync(workspace, appEnvironment))
+                    {
+                        output.WriteLine(line);
+                    }
+
+                    return 0;
                 default:
-                    output.WriteLine("Usage: net-anything setup | doctor [--base <branch>] | record | gate [--base <branch>] [--allow-unported] | probe [--max <n>] [--in <folder>] | selftest | mcp");
+                    output.WriteLine("Usage: net-anything setup | doctor [--base <branch>] | record | gate [--base <branch>] [--allow-unported] | probe [--max <n>] [--in <folder>] | calls | selftest | mcp");
                     return 2;
             }
         }

@@ -1,8 +1,10 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/NetAnything/NetAnything.csproj" />
+    <Project Path="src/NetAnything.CallHost/NetAnything.CallHost.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/NetAnything.Tests/NetAnything.Tests.csproj" />
+    <Project Path="tests/NetAnything.FixtureLibrary/NetAnything.FixtureLibrary.csproj" />
   </Folder>
 </Solution>
