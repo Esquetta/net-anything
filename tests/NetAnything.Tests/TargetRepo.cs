@@ -201,10 +201,34 @@ public sealed class TargetRepo : IDisposable
         }
     }
 
+    private static readonly HashSet<int> HandedOut = [];
+
+    // Tests run in parallel and a chosen port stays unused until the app starts. A port from the operating system's
+    // ephemeral range (port 0) can be handed straight to another listener in that time, on Linux in particular, so
+    // ports come from below both Linux's (32768-) and Windows' (49152-) ephemeral ranges, each one only once.
     private static int FreePort()
     {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
+        lock (HandedOut)
+        {
+            while (true)
+            {
+                var port = Random.Shared.Next(20000, 30000);
+                if (!HandedOut.Add(port))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    using var listener = new TcpListener(IPAddress.Loopback, port);
+                    listener.Start();
+                    return port;
+                }
+                catch (SocketException)
+                {
+                    // Taken by something else on this machine; try another.
+                }
+            }
+        }
     }
 }
