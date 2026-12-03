@@ -90,9 +90,12 @@ public static partial class AppRun
         finally
         {
             // The next run, and the user's working tree, must find the folders as they were.
-            if (Interlocked.Exchange(ref _watched, null) == files)
+            lock (RestoreGate)
             {
-                files.Restore();
+                if (Interlocked.Exchange(ref _watched, null) == files)
+                {
+                    files.Restore();
+                }
             }
         }
     }
@@ -108,17 +111,31 @@ public static partial class AppRun
         }
     }
 
-    /// <summary>Puts back the folders a console run changed. Called when the tool is interrupted: the originals are only in memory.</summary>
-    private static void RestoreWatchedFiles()
+    // Held while a run starts a program and while folders are put back: the Ctrl+C handler waits for a restore that
+    // is under way instead of letting the process end halfway through it, and no program starts during one.
+    private static readonly object RestoreGate = new();
+
+    /// <summary>Stops the running program and puts back the folders a console run changed. Called when the tool is interrupted: the originals are only in memory.</summary>
+    private static void StopAndRestore(Action kill)
     {
-        var files = Interlocked.Exchange(ref _watched, null);
-        try
+        lock (RestoreGate)
         {
-            files?.Restore();
-        }
-        catch (ToolException problem)
-        {
-            Console.Error.WriteLine(problem.Message);
+            _stopping = true;
+            try
+            {
+                kill();
+            }
+            finally
+            {
+                try
+                {
+                    Interlocked.Exchange(ref _watched, null)?.Restore();
+                }
+                catch (Exception problem)
+                {
+                    Console.Error.WriteLine(problem.Message);
+                }
+            }
         }
     }
 
@@ -171,28 +188,26 @@ public static partial class AppRun
         start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
 
         // Once the tool is interrupted no new run may start: it would write while the folders are being put back.
-        ThrowIfStopping();
         Process process;
-        try
+        lock (RestoreGate)
         {
-            process = Process.Start(start) ?? throw new ToolException($"'{command.Command}' did not start.");
-        }
-        catch (Exception error) when (error is System.ComponentModel.Win32Exception or DirectoryNotFoundException)
-        {
-            throw new AppStartException($"'{command.Command}' could not be started: {error.Message}");
+            ThrowIfStopping();
+            try
+            {
+                process = Process.Start(start) ?? throw new ToolException($"'{command.Command}' did not start.");
+            }
+            catch (Exception error) when (error is System.ComponentModel.Win32Exception or DirectoryNotFoundException)
+            {
+                throw new AppStartException($"'{command.Command}' could not be started: {error.Message}");
+            }
+
+            _running = process;
         }
 
         using (process)
         {
-            _running = process;
             try
             {
-                if (_stopping)
-                {
-                    process.Kill(entireProcessTree: true);
-                    ThrowIfStopping();
-                }
-
                 // One limit for the whole run: writing input the program never reads, waiting for it, and reading
                 // output that a child it left behind may keep open.
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(config.StepTimeoutSeconds));
@@ -313,8 +328,9 @@ public static partial class AppRun
         }
 
         // Everything in the folders, without going into links. A listed folder the program replaced with a link is
-        // itself a link entry. Overlapping folders yield an entry once.
-        private IEnumerable<(string Path, EntryKind Kind)> Entries()
+        // itself a link entry. Overlapping folders yield an entry once. A folder that cannot be listed is added to
+        // <paramref name="unlisted"/> and skipped, so that it cannot stop the rest.
+        private IEnumerable<(string Path, EntryKind Kind)> Entries(List<string>? unlisted = null)
         {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var pending = new Stack<string>();
@@ -341,7 +357,18 @@ public static partial class AppRun
                 }
 
                 yield return (folder, EntryKind.Folder);
-                foreach (var entry in Directory.EnumerateFileSystemEntries(folder))
+                string[] children;
+                try
+                {
+                    children = Directory.GetFileSystemEntries(folder);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    unlisted?.Add(Path.GetRelativePath(_repo, folder).Replace('\\', '/') + "/");
+                    continue;
+                }
+
+                foreach (var entry in children)
                 {
                     if (IsLink(entry))
                     {
@@ -426,13 +453,14 @@ public static partial class AppRun
 
             // Links the run made are removed as links; what they point to is never touched.
             var entries = new List<(string Path, EntryKind Kind)>();
-            Try(_repo, () => entries = [.. Entries()]);
+            Try(_repo, () => entries = [.. Entries(failed)]);
             foreach (var link in entries.Where(entry => entry.Kind == EntryKind.Link && !_originalLinks.Contains(entry.Path)).Select(entry => entry.Path))
             {
                 Try(link, () =>
                 {
+                    // A junction or folder link on Windows goes with Directory.Delete; elsewhere any link is unlinked.
                     var attributes = new FileInfo(link).Attributes;
-                    if ((int)attributes != -1 && attributes.HasFlag(FileAttributes.Directory))
+                    if (OperatingSystem.IsWindows() && (int)attributes != -1 && attributes.HasFlag(FileAttributes.Directory))
                     {
                         Directory.Delete(link);
                     }
@@ -459,6 +487,9 @@ public static partial class AppRun
                     Try(full, () => WithoutLinks(full, () =>
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                        // A new file, not the old one written over: the program may have made it a hard link to a
+                        // file outside the repository.
+                        File.Delete(full);
                         File.WriteAllBytes(full, content);
                     }));
                 }
@@ -466,7 +497,7 @@ public static partial class AppRun
 
             // Folders the run created go too, deepest first.
             entries = [];
-            Try(_repo, () => entries = [.. Entries()]);
+            Try(_repo, () => entries = [.. Entries(failed)]);
             foreach (var folder in entries.Where(entry => entry.Kind == EntryKind.Folder && !_originalFolders.Contains(entry.Path))
                 .Select(entry => entry.Path).OrderByDescending(folder => folder.Length))
             {
@@ -501,7 +532,7 @@ public static partial class AppRun
         {
             var files = new Dictionary<string, byte[]>();
             var unreadable = new List<string>();
-            foreach (var entry in Entries().Where(entry => entry.Kind == EntryKind.File))
+            foreach (var entry in Entries(unreadable).Where(entry => entry.Kind == EntryKind.File))
             {
                 var path = Path.GetRelativePath(_repo, entry.Path).Replace('\\', '/');
                 try

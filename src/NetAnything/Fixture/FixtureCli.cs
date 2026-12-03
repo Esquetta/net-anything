@@ -16,6 +16,10 @@ public static class FixtureCli
         {
             using var mklink = Process.Start(new ProcessStartInfo("cmd", ["/c", "mklink", "/J", path, target]) { RedirectStandardOutput = true, UseShellExecute = false })!;
             mklink.WaitForExit();
+            if (mklink.ExitCode != 0)
+            {
+                throw new InvalidOperationException($"mklink /J {path} failed with exit code {mklink.ExitCode}");
+            }
         }
         else
         {
