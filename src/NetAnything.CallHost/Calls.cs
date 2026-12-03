@@ -307,9 +307,9 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
         // An overload that takes exactly these arguments comes first; only when none does are optional parameters
         // left out, so that adding an optional parameter to the library never changes which overload a step calls.
         var fitting = Fitting(all, args, step.Signature, withDefaults: false);
-        if (fitting.Count == 0 && step.Signature is null)
+        if (fitting.Count == 0)
         {
-            fitting = Fitting(all, args, signature: null, withDefaults: true);
+            fitting = Fitting(all, args, step.Signature, withDefaults: true);
         }
 
         return fitting.Count switch
@@ -326,9 +326,11 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
         foreach (var candidate in all)
         {
             var parameters = candidate.GetParameters();
-            var shaped = withDefaults
-                ? parameters.Length > args.Length && parameters.Skip(args.Length).All(parameter => parameter.HasDefaultValue)
-                : parameters.Length == args.Length && (signature is null || Matches(parameters, signature));
+            // A signature names every parameter, the left-out optional ones included.
+            var shaped = (withDefaults
+                    ? parameters.Length > args.Length && parameters.Skip(args.Length).All(parameter => parameter.HasDefaultValue)
+                    : parameters.Length == args.Length)
+                && (signature is null || Matches(parameters, signature));
             if (shaped && TryConvert(parameters, args, out var converted))
             {
                 fitting.Add((candidate, converted));

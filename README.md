@@ -4,7 +4,7 @@ Record how an app behaves, let your coding agent upgrade it, and gate on identic
 
 Upgrade tooling stops at "it builds and the tests pass". `net-anything` records what the running app answered before the upgrade and refuses the upgrade until it answers the same way afterwards. It is a tool your agent drives; it never calls a model itself.
 
-Status: early, not yet on NuGet. It covers the HTTP responses of an app, the runs of a console program, or what a worker service does after each trigger, with what each step leaves in its database or files and the calls it makes to other HTTP services. It has been tried on an ASP.NET Core upgrade from .NET 8 to .NET 10, on one ASP.NET MVC 5 app ported to ASP.NET Core, and on a Web Forms app and a WCF service gated against themselves. See [docs/STATUS.md](https://github.com/Esquetta/net-anything/blob/main/docs/STATUS.md) for what is verified and what is not.
+Status: early, not yet on NuGet. It covers the HTTP responses of an app, the runs of a console program, what a worker service does after each trigger, or calls into a library, with what each step leaves in its database or files and the calls it makes to other HTTP services. It has been tried on an ASP.NET Core upgrade from .NET 8 to .NET 10, on one ASP.NET MVC 5 app ported to ASP.NET Core, and on a Web Forms app and a WCF service gated against themselves. See [docs/STATUS.md](https://github.com/Esquetta/net-anything/blob/main/docs/STATUS.md) for what is verified and what is not.
 
 `record` and `gate` start your app and send it real requests. Run them on a copy, against a test database.
 
@@ -173,6 +173,37 @@ A worker (a `BackgroundService` behind the Generic Host) is started once and run
 - Compared per step: what changed in the databases, the files and the outgoing calls, and log lines matching `compareLog` (a line with its indented continuation is one entry). At the end the worker is asked to stop (Ctrl+C on Windows, SIGTERM elsewhere); what it does then is the step `(end)`.
 - A config that watches nothing, or a recording in which no step changed anything watched, is refused: such a gate would pass anything.
 - Work a timer starts on its own lands in whatever step it happens during, and two runs then differ. Switch such timers off, or make them long, in the environment you record in.
+
+### Libraries
+
+A class library has no program of its own; its behaviour is what its public API returns. Each step is one call into it:
+
+```json
+{
+  "kind": "library",
+  "build": { "command": "cmd", "args": ["/c", "dotnet build src/Lib -c Release -f net8.0 && dotnet build src/Lib -c Release -f net10.0"] },
+  "assembly": "src/Lib/bin/Release/net8.0/Lib.dll",
+  "assemblyAfter": "src/Lib/bin/Release/net10.0/Lib.dll"
+}
+```
+
+```json
+[
+  { "id": "slug", "call": "Shop.Text.Slug", "args": ["Big Red Mug"] },
+  { "id": "words-tr", "call": "Shop.Numbers.ToWords", "args": [1234, null], "signature": ["int", "CultureInfo"], "culture": "tr-TR" },
+  { "id": "cart", "new": "Shop.Cart", "args": ["ana"], "save": "cart" },
+  { "id": "add", "on": "cart", "call": "Add", "args": ["mug", 2] },
+  { "id": "items", "on": "cart", "call": "Items" },
+  { "id": "merge", "call": "Shop.Cart.Merge", "args": [{ "$saved": "cart" }, { "$saved": "cart" }] }
+]
+```
+
+- Calls are made by a call host that ships with the tool, in a process of its own, on the runtime the library targets: the original on .NET 8, the upgrade on .NET 10. Recording a .NET 8 library needs the .NET 8 runtime installed.
+- `net-anything calls` lists the public API the way steps name it: `call` for static methods and properties, `new` for constructors, `on` for members of a saved object.
+- Arguments are JSON. An overload is chosen by the number and kinds of the arguments; optional parameters may be left out. When two overloads fit, the step is refused until `signature` names the parameter types (as `calls` prints them, such as `Nullable<int>`).
+- Compared per call: the result as indented JSON (public properties and fields; the first 1000 items of a sequence, then the count and a hash of the rest), `out` and `ref` values, the type of an exception (not its message), and what the call printed. A result that cannot be written as JSON fails the step. Files, databases and calls to other services are compared as for console programs.
+- The culture is invariant unless a step sets `culture`. Steps share one process: static state and saved objects carry over.
+- A dependency the host cannot load fails the step. Packages are found through the library's `deps.json` in your NuGet folder; ASP.NET Core and Windows Desktop come from the installed runtime.
 
 ### When the changed app starts differently
 

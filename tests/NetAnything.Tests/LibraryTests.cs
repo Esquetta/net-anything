@@ -170,6 +170,7 @@ public class LibraryTests
             [
               { "id": "greet", "call": "Shop.Lib.Text.Greet", "args": ["ana"] },
               { "id": "greet-hi", "call": "Shop.Lib.Text.Greet", "args": ["ana", "Hi"] },
+              { "id": "greet-signed", "call": "Shop.Lib.Text.Greet", "args": ["bo"], "signature": ["string", "string"] },
               { "id": "nullable", "call": "Shop.Lib.Text.Kind", "args": [3], "signature": ["Nullable<int>"] },
               { "id": "plain", "call": "Shop.Lib.Text.Kind", "args": [3], "signature": ["int"] }
             ]
@@ -181,6 +182,7 @@ public class LibraryTests
         var recording = repo.Read(".netanything/recording.json");
         Assert.Contains("result: \\\"Hello, ana\\\"", recording);
         Assert.Contains("result: \\\"Hi, ana\\\"", recording);
+        Assert.Contains("result: \\\"Hello, bo\\\"", recording);
         Assert.Contains("result: \\\"nullable 3\\\"", recording);
         Assert.Contains("result: \\\"int 3\\\"", recording);
     }

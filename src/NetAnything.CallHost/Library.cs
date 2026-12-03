@@ -30,6 +30,12 @@ internal sealed class Library : AssemblyLoadContext
         _packageAssemblies = PackageAssemblies(path);
         Resolving += (_, name) =>
         {
+            // Looking for a satellite assembly that does not exist is how resources fall back to the neutral culture.
+            if (name.Name?.EndsWith(".resources", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                return null;
+            }
+
             lock (_unresolved)
             {
                 _unresolved.Add(name.Name ?? name.FullName);
