@@ -275,7 +275,9 @@ public static partial class AppRun
         public WatchedFiles(string repo, string[] folders)
         {
             _repo = Path.GetFullPath(repo);
-            _folders = [.. folders.Select(folder => Path.GetFullPath(Path.Combine(_repo, folder))).Distinct(StringComparer.OrdinalIgnoreCase)];
+            // Without a trailing separator: on Linux "out/" makes the system follow a link that "out" would show.
+            _repo = Path.TrimEndingDirectorySeparator(_repo);
+            _folders = [.. folders.Select(folder => Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(_repo, folder)))).Distinct(StringComparer.OrdinalIgnoreCase)];
             foreach (var folder in _folders)
             {
                 if (LeadsElsewhere(folder))
@@ -487,10 +489,11 @@ public static partial class AppRun
                     Try(full, () => WithoutLinks(full, () =>
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-                        // A new file, not the old one written over: the program may have made it a hard link to a
-                        // file outside the repository.
-                        File.Delete(full);
-                        File.WriteAllBytes(full, content);
+                        // A new file moved into place, not the old one written over: the program may have made it a
+                        // hard link to a file outside the repository, and a failed write must not leave nothing.
+                        var temporary = full + ".net-anything-restore";
+                        File.WriteAllBytes(temporary, content);
+                        File.Move(temporary, full, overwrite: true);
                     }));
                 }
             }
