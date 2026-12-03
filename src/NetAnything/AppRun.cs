@@ -35,6 +35,11 @@ public static partial class AppRun
             config = config with { Start = config.StartAfter };
         }
 
+        if (config.IsConsole)
+        {
+            return await RunConsoleAsync(workspace, config, appEnvironment, storedAnswers);
+        }
+
         var requests = workspace.Requests;
         var databases = new Databases(config, appEnvironment, workspace.RepoDirectory);
         RequireNothingListening(config);
@@ -209,7 +214,7 @@ public static partial class AppRun
 
     private static Process Start(StartConfig command, Config config, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment, Func<string, string> expandStandIns, AppOutput? printed = null)
     {
-        string Expand(string value) => expandStandIns(value.Replace("{baseUrl}", config.BaseUrl));
+        string Expand(string value) => expandStandIns(value.Replace("{baseUrl}", config.BaseUrl ?? ""));
 
         var start = new ProcessStartInfo(command.Command)
         {
@@ -297,7 +302,7 @@ public static partial class AppRun
 
         foreach (var step in requests)
         {
-            var response = await SendAsync(client, config.BaseUrl, step, headers, bodies, captured);
+            var response = await SendAsync(client, config.BaseUrl!, step, headers, bodies, captured);
             if (databases.Any)
             {
                 // What the request left behind is part of its behaviour.
@@ -342,7 +347,7 @@ public static partial class AppRun
 
         try
         {
-            using var request = new HttpRequestMessage(new HttpMethod(step.Method), baseUrl + Fill(step.Path, captured));
+            using var request = new HttpRequestMessage(new HttpMethod(step.Method!), baseUrl + Fill(step.Path!, captured));
             if (step.Form is not null || step.AntiforgeryFrom is not null)
             {
                 var form = (step.Form ?? []).ToDictionary(field => field.Key, field => Fill(field.Value, captured));

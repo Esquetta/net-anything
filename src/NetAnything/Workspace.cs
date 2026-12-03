@@ -11,9 +11,12 @@ public sealed record StartConfig(
     string? WorkingDirectory = null,
     Dictionary<string, string>? Environment = null);
 
+/// <param name="Kind">"http" for an app that answers requests, "console" for a program whose runs are the steps.</param>
+/// <param name="Files">Console only: folders whose changes after each step are compared, and put back after every run.</param>
+/// <param name="StepTimeoutSeconds">Console only: a run that takes longer fails.</param>
 public sealed record Config(
     StartConfig Start,
-    string BaseUrl,
+    string? BaseUrl = null,
     string ReadyPath = "/",
     int ReadyTimeoutSeconds = 60,
     string[]? Headers = null,
@@ -21,17 +24,30 @@ public sealed record Config(
     StartConfig? ResetDatabase = null,
     StartConfig? StartAfter = null,
     CompareOptions? Compare = null,
-    StandInConfig[]? StandIns = null);
+    StandInConfig[]? StandIns = null,
+    string Kind = Config.Http,
+    string[]? Files = null,
+    int StepTimeoutSeconds = 60)
+{
+    public const string Http = "http";
+    public const string Console = "console";
 
+    public bool IsConsole => Kind == Console;
+}
+
+/// <summary>An HTTP request (<see cref="Method"/>, <see cref="Path"/> and what goes with them) or one run of a console program (<see cref="Args"/>, <see cref="Stdin"/>, <see cref="Environment"/>).</summary>
 public sealed record RequestStep(
     string Id,
-    string Method,
-    string Path,
+    string? Method = null,
+    string? Path = null,
     Dictionary<string, string>? Form = null,
     string? AntiforgeryFrom = null,
     Dictionary<string, string>? Capture = null,
     string? Body = null,
-    Dictionary<string, string>? Headers = null);
+    Dictionary<string, string>? Headers = null,
+    string[]? Args = null,
+    string? Stdin = null,
+    Dictionary<string, string>? Environment = null);
 
 /// <param name="Format">Version of the comparable form the steps are stored in; a recording in another form cannot be gated.</param>
 public sealed record Recording(StepView[] Steps, int Format = 0)
@@ -73,7 +89,46 @@ public sealed class Workspace(string repoDirectory)
 
     public string RepoDirectory { get; } = repoDirectory;
 
-    public Config Config => Read<Config>("config.json");
+    public Config Config
+    {
+        get
+        {
+            var config = Read<Config>("config.json");
+            if (config.Kind is not (Config.Http or Config.Console))
+            {
+                throw new ToolException($"{FolderName}/config.json has kind '{config.Kind}'; it can be '{Config.Http}' or '{Config.Console}'.");
+            }
+
+            if (!config.IsConsole && config.BaseUrl is null)
+            {
+                throw new ToolException($"{FolderName}/config.json needs a baseUrl for an app that answers HTTP.");
+            }
+
+            if (config.IsConsole && config.BaseUrl is not null)
+            {
+                throw new ToolException($"{FolderName}/config.json has a baseUrl, but a console program has no address.");
+            }
+
+            if (!config.IsConsole && config.Files is not null)
+            {
+                throw new ToolException($"{FolderName}/config.json lists files, which are compared for console programs only.");
+            }
+
+            foreach (var folder in config.Files ?? [])
+            {
+                // The folders are put back after every run: that must never reach outside them, or into the repo itself.
+                var full = System.IO.Path.GetFullPath(System.IO.Path.Combine(RepoDirectory, folder));
+                var relative = System.IO.Path.GetRelativePath(RepoDirectory, full).Replace('\\', '/');
+                if (System.IO.Path.IsPathRooted(folder) || relative == "." || relative.StartsWith("..", StringComparison.Ordinal)
+                    || relative.Split('/')[0] is ".git" or FolderName)
+                {
+                    throw new ToolException($"{FolderName}/config.json lists files '{folder}'. List folders inside the repository that the program writes to, not the repository itself, .git or {FolderName}.");
+                }
+            }
+
+            return config;
+        }
+    }
 
     public RequestStep[] Requests
     {
@@ -83,6 +138,18 @@ public sealed class Workspace(string repoDirectory)
             if (steps.Length == 0)
             {
                 throw new ToolException($"{FolderName}/requests.json has no steps; a gate with nothing to compare would always pass.");
+            }
+
+            // A step of the other kind would be half ignored: a console run has no method, a request no arguments.
+            var console = Config.IsConsole;
+            var wrongKind = steps.FirstOrDefault(step => console
+                ? step.Method is not null || step.Path is not null || step.Form is not null || step.AntiforgeryFrom is not null || step.Body is not null || step.Headers is not null
+                : step.Method is null || step.Path is null || step.Args is not null || step.Stdin is not null || step.Environment is not null);
+            if (wrongKind is not null)
+            {
+                throw new ToolException(console
+                    ? $"{FolderName}/requests.json step '{wrongKind.Id}' has a method, path, form, body or headers; a step of a console program has args, stdin and environment."
+                    : $"{FolderName}/requests.json step '{wrongKind.Id}' needs a method and a path, and cannot have args, stdin or environment, which are for console programs.");
             }
 
             if (steps.Any(step => step.Id == Response.StartStep))

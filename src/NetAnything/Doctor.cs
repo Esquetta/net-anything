@@ -38,12 +38,12 @@ public static partial class Doctor
         Report("config", () =>
         {
             var loaded = workspace.Config;
-            if (loaded.Start?.Command is null || loaded.BaseUrl is null)
+            if (loaded.Start?.Command is null)
             {
-                throw new ToolException($"{Workspace.FolderName}/config.json needs a start command and a baseUrl.");
+                throw new ToolException($"{Workspace.FolderName}/config.json needs a start command.");
             }
 
-            string[] texts = [loaded.Start.Command, loaded.BaseUrl, .. loaded.Start.Args ?? []];
+            string[] texts = [loaded.Start.Command, loaded.BaseUrl ?? "", .. loaded.Start.Args ?? []];
             if (texts.Any(text => Placeholder().IsMatch(text)))
             {
                 throw new ToolException($"{Workspace.FolderName}/config.json still has a placeholder in angle brackets. Fill it in.");
@@ -66,7 +66,8 @@ public static partial class Doctor
 
         if (config is not null)
         {
-            Report("address", () => AppRun.IsAddressFree(config)
+            // A console program listens on nothing.
+            Report("address", () => config.IsConsole ? null : AppRun.IsAddressFree(config)
                 ? $"{config.BaseUrl} is free"
                 : throw new ToolException($"something is already answering on {config.BaseUrl}. Stop it; the tool starts the app itself."));
             Report("database", () =>

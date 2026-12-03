@@ -16,6 +16,11 @@ public static partial class Behaviour
             return new StepView(response.StepId, [ErrorPrefix + response.Error]);
         }
 
+        if (response.IsRun)
+        {
+            return RunView(response, rules);
+        }
+
         // The starting data is not a response; it has no status of its own.
         List<string> lines = response.StepId == Response.StartStep ? [] : [$"status: {response.Status}"];
         // An error page the server made is compared by status alone when the config says so; an empty body counts
@@ -65,6 +70,34 @@ public static partial class Behaviour
             lines.AddRange(compare?.HtmlByStructure == true && isHtml ? CrossStack.HtmlStructure(body) : body.ReplaceLineEndings("\n").Split('\n'));
         }
 
+        return new StepView(response.StepId, [.. lines]);
+    }
+
+    // One run of a console program: its exit code, what it printed, the files it changed, and what it stored and sent.
+    private static StepView RunView(Response response, IReadOnlyList<ScrubRule> rules)
+    {
+        static IEnumerable<string> Lines(string text) =>
+            text.Length == 0 ? [] : text.ReplaceLineEndings("\n").TrimEnd('\n').Split('\n');
+
+        // A crash is compared by its exception type. Its exit code is the runtime's, and differs between systems.
+        var exception = response.Status != 0 ? ExceptionType().Match(response.Stderr!) : Match.Empty;
+        List<string> lines = [exception.Success ? "exit-code: <UNHANDLED-EXCEPTION>" : $"exit-code: {response.Status}"];
+        var incomparable = rules.FirstOrDefault(rule => rule.Incomparable && AppliesTo(rule, response));
+        if (incomparable is not null)
+        {
+            lines.Add($"output: <INCOMPARABLE: {incomparable.Why}>");
+        }
+        else
+        {
+            lines.AddRange(Lines(Scrub(response.Body ?? "", "body", response, rules)).Select(line => "stdout: " + line));
+            lines.AddRange(exception.Success
+                ? [$"exception-type: {exception.Groups[1].Value}"]
+                : Lines(Scrub(response.Stderr!, "body", response, rules)).Select(line => "stderr: " + line));
+        }
+
+        lines.AddRange((response.Files ?? []).Select(change => "file: " + Scrub(change, "body", response, rules)));
+        lines.AddRange((response.Database ?? []).Select(change => "database: " + Scrub(change, "database", response, rules)).Order(StringComparer.Ordinal));
+        lines.AddRange((response.Outgoing ?? []).Select(call => "outgoing: " + Scrub(call, "outgoing", response, rules)));
         return new StepView(response.StepId, [.. lines]);
     }
 
@@ -219,6 +252,14 @@ public static partial class Behaviour
 
     public static string MachineName => MachineNameOverride.Value ?? Environment.MachineName;
 
+    /// <summary>Stands for the system's temporary folder on the machine the tool runs on.</summary>
+    public const string TempPathToken = "{tempPath}";
+
+    // A duration in milliseconds is a measurement even when two runs happen to agree; one in seconds can be data
+    // ("expires in 30 seconds") and is only scrubbed where two runs showed it changing.
+    private static bool ShowsMilliseconds(ScrubRule rule, Response response) =>
+        Texts(rule, response).SelectMany(text => Regex.Matches(text, Pattern(rule))).Any(match => match.Groups[2].Value.StartsWith("m", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>Stands for the UTC offset of the time zone of the machine the tool runs on, as "+03:00" or "+0300".</summary>
     public const string LocalOffsetToken = "{localOffset}";
 
@@ -234,7 +275,8 @@ public static partial class Behaviour
 
     private static string Pattern(ScrubRule rule) => rule.Pattern
         .Replace(MachineNameToken, MachineName.Length >= 3 ? Regex.Escape(MachineName) : "(?!)", StringComparison.Ordinal)
-        .Replace(LocalOffsetToken, LocalOffset(), StringComparison.Ordinal);
+        .Replace(LocalOffsetToken, LocalOffset(), StringComparison.Ordinal)
+        .Replace(TempPathToken, Regex.Escape(Path.GetTempPath()), StringComparison.Ordinal);
 
     /// <summary>The offset the token stands for on this machine.</summary>
     public static TimeSpan LocalOffsetValue => LocalOffsetOverride.Value ?? TimeZoneInfo.Local.GetUtcOffset(DateTime.Now);
@@ -255,8 +297,9 @@ public static partial class Behaviour
         || (rule.In.Contains("header") && response.Headers.Values.Any(value => Regex.IsMatch(value, Pattern(rule))))
         || Texts(rule, response).Any(text => Regex.IsMatch(text, Pattern(rule)));
 
+    // For a console run, "body" is all it printed and the files it changed.
     private static IEnumerable<string> Texts(ScrubRule rule, Response response) =>
-        (rule.In.Contains("body") && response.Body is not null ? [response.Body] : Array.Empty<string>())
+        (rule.In.Contains("body") ? new[] { response.Body, response.Stderr }.OfType<string>().Concat(response.Files ?? []) : [])
         .Concat(rule.In.Contains("database") ? response.Database ?? [] : [])
         .Concat(rule.In.Contains("outgoing") ? response.Outgoing ?? [] : []);
 
@@ -292,7 +335,8 @@ public static partial class Behaviour
 
     // ASP.NET Core developer exception page ("<div class="titleerror">Type: message</div>"), the classic ASP.NET
     // error page ("<b> Exception Details: </b>Namespace.Type: message") or a plain-text dump ("Namespace.Type: message").
-    [GeneratedRegex(@"(?:class=""titleerror"">\s*|Exception Details: </b>\s*|^)(?:[\w.]+\.)?(\w+(?:Exception|Error)):", RegexOptions.Multiline)]
+    // ... or what .NET prints when a console program crashes ("Unhandled exception. Namespace.Type: message").
+    [GeneratedRegex(@"(?:class=""titleerror"">\s*|Exception Details: </b>\s*|Unhandled exception\.\s*|^)(?:[\w.]+\.)?(\w+(?:Exception|Error)):", RegexOptions.Multiline)]
     private static partial Regex ExceptionType();
 
     [GeneratedRegex(@"<[A-Z0-9-]+>")]
@@ -332,6 +376,12 @@ public static partial class Behaviour
             @"(SecurityStamp=)[A-Z2-7]{32}", "${1}<STAMP>"), Matches),
         new(new ScrubRule("Name of the machine the app runs on: another machine, or a build server, has another.", ["body", "header", "database", "outgoing"],
             @"(?i)\b" + MachineNameToken + @"\b", "<MACHINE>"), Matches),
+        new(new ScrubRule("Path in the system's temporary folder: a scratch name per run, another folder on another machine.", ["body"],
+            TempPathToken + @"[^\s""'<>|]*", "<TEMP-PATH>"), Matches),
+        new(new ScrubRule("Duration a program measured (Stopwatch.Elapsed): differs on every run and every machine.", ["body"],
+            @"\b\d{2}:\d{2}:\d{2}\.\d{7}\b", "<ELAPSED>"), Matches),
+        new(new ScrubRule("Duration a program reported (\"took 12 ms\"): differs on every run and every machine.", ["body"],
+            @"(?i)\b(took|in|after|elapsed:?|duration:?)\s+\d+(?:[.,]\d+)?\s?(ms|milliseconds?|s|secs?|seconds?)\b", "${1} <ELAPSED>"), ShowsMilliseconds),
         new(new ScrubRule("GUID generated at run time.", ["body", "cookie", "header", "outgoing"],
             @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "<GUID>")),
         new(new ScrubRule("Date and time rendered from the clock (ISO 8601).", ["body", "outgoing"],

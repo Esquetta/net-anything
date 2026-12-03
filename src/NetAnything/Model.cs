@@ -1,6 +1,10 @@
 namespace NetAnything;
 
-/// <summary>One response as it came off the wire. Never written to disk: it can hold cookies and tokens.</summary>
+/// <summary>
+/// One response as it came off the wire. Never written to disk: it can hold cookies and tokens. For a run of a console
+/// program, <see cref="Status"/> is the exit code, <see cref="Body"/> standard output, <see cref="Stderr"/> standard
+/// error (never null for a run) and <see cref="Files"/> what changed in the folders the config lists.
+/// </summary>
 public sealed record Response(
     string StepId,
     int Status,
@@ -10,10 +14,14 @@ public sealed record Response(
     string? BodySha256 = null,
     string? Error = null,
     IReadOnlyList<string>? Database = null,
-    IReadOnlyList<string>? Outgoing = null)
+    IReadOnlyList<string>? Outgoing = null,
+    string? Stderr = null,
+    IReadOnlyList<string>? Files = null)
 {
     /// <summary>Id of the pseudo-step that holds the data the app starts with, before any request.</summary>
     public const string StartStep = "(start)";
+
+    public bool IsRun => Stderr is not null;
 }
 
 /// <summary>

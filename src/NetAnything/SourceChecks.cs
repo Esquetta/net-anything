@@ -118,14 +118,15 @@ public static partial class SourceChecks
     // Recorded body lines, cut at scrub placeholders so that the stable parts of a noisy line still match.
     private static List<(string StepId, string Text)> RecordedAnswers(Workspace workspace)
     {
-        string[] notBody = ["status: ", "set-cookie: ", "database: ", "outgoing: ", "exception-type: ", "body: <INCOMPARABLE", "body-sha256: ",
+        string[] notBody = ["status: ", "exit-code: ", "set-cookie: ", "database: ", "outgoing: ", "exception-type: ", "body: <INCOMPARABLE", "output: <INCOMPARABLE", "body-sha256: ",
             .. (workspace.Config.Headers ?? AppRun.DefaultHeaders).Select(header => header.ToLowerInvariant() + ": ")];
         return
         [
             .. from step in workspace.Recording.Steps
                from line in step.Lines
                where !notBody.Any(prefix => line.StartsWith(prefix, StringComparison.Ordinal))
-               from piece in ScrubPlaceholder().Split(line)
+               // A console run's lines say where they came from; what the program printed is the rest.
+               from piece in ScrubPlaceholder().Split(ConsolePrefix().Replace(line, ""))
                let text = piece.Trim()
                where text.Length >= MinimumLiteralLength
                select (step.Id, text),
@@ -262,6 +263,9 @@ public static partial class SourceChecks
 
     [GeneratedRegex(@"<[A-Z0-9-]+>")]
     private static partial Regex ScrubPlaceholder();
+
+    [GeneratedRegex(@"^(?:stdout: |stderr: |file: [^:]+: )")]
+    private static partial Regex ConsolePrefix();
 
     // Letters, digits and the punctuation of identifiers, attribute names and CSS declarations; no spaces, quotes or markup.
     [GeneratedRegex(@"^[A-Za-z0-9_.:;-]+$")]
