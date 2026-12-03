@@ -99,6 +99,19 @@ public sealed class Workspace(string repoDirectory)
 
     public string RepoDirectory { get; } = repoDirectory;
 
+    /// <summary>A pattern for log lines from the config (compareLog, waitForLog), refused when it is not a valid regular expression.</summary>
+    public static System.Text.RegularExpressions.Regex LogPattern(string pattern)
+    {
+        try
+        {
+            return new System.Text.RegularExpressions.Regex(pattern, System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(1));
+        }
+        catch (ArgumentException error)
+        {
+            throw new ToolException($"'{pattern}' in {FolderName}/ is not a valid regular expression: {error.Message}");
+        }
+    }
+
     public Config Config
     {
         get
@@ -127,6 +140,18 @@ public sealed class Workspace(string repoDirectory)
             if (!config.IsWorker && (config.CompareLog is not null || config.QuietMilliseconds != 2000 || config.ReadyLog != "Application started."))
             {
                 throw new ToolException($"{FolderName}/config.json has readyLog, quietMilliseconds or compareLog, which are for workers only.");
+            }
+
+            // A worker's steps are compared by what it changes. With nothing to look at, every gate would pass.
+            if (config.IsWorker && config.Databases is not { Length: > 0 } && config.Files is not { Length: > 0 }
+                && config.StandIns is not { Length: > 0 } && config.CompareLog is null && config.BaseUrl is null)
+            {
+                throw new ToolException($"{FolderName}/config.json describes a worker but nothing it changes: list its databases, the folders it writes to (files), the services it calls (standIns), or log lines to compare (compareLog).");
+            }
+
+            if (config.CompareLog is not null)
+            {
+                LogPattern(config.CompareLog);
             }
 
             foreach (var folder in config.Files ?? [])
@@ -182,6 +207,11 @@ public sealed class Workspace(string repoDirectory)
                 if (problem is not null)
                 {
                     throw new ToolException($"{FolderName}/requests.json step '{step.Id}': {problem}.");
+                }
+
+                if (step.WaitForLog is not null)
+                {
+                    LogPattern(step.WaitForLog);
                 }
             }
 

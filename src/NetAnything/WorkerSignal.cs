@@ -12,9 +12,16 @@ public static class WorkerSignal
     /// <summary>Asks <paramref name="process"/> to stop; false when the request could not be sent.</summary>
     public static bool RequestStop(Process process)
     {
+        // A process that already ended has nothing to stop, and its number may belong to another process by now.
+        if (process.HasExited)
+        {
+            return true;
+        }
+
         if (!OperatingSystem.IsWindows())
         {
-            return Kill(process.Id, SigInt) == 0;
+            // SIGTERM, which the Generic Host stops gently on and dotnet run passes on to the program it started.
+            return Kill(process.Id, SigTerm) == 0;
         }
 
         var helper = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
@@ -35,7 +42,7 @@ public static class WorkerSignal
     {
         if (!OperatingSystem.IsWindows())
         {
-            return Kill(processId, SigInt) == 0 ? 0 : 1;
+            return Kill(processId, SigTerm) == 0 ? 0 : 1;
         }
 
         FreeConsole();
@@ -51,8 +58,20 @@ public static class WorkerSignal
         return sent ? 0 : 1;
     }
 
-    private const int SigInt = 2;
+    private const int SigTerm = 15;
     private const uint CtrlCEvent = 0;
+
+    /// <summary>
+    /// On Windows, a process started by something that ignores Ctrl+C (CREATE_NEW_PROCESS_GROUP) ignores it too, and
+    /// passes that on to the worker it starts, which then could not be asked to stop. Turns Ctrl+C handling back on.
+    /// </summary>
+    public static void AllowCtrlC()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            SetConsoleCtrlHandler(null, false);
+        }
+    }
 
     [DllImport("libc", EntryPoint = "kill", SetLastError = true)]
     private static extern int Kill(int pid, int signal);

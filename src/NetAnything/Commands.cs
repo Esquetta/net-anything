@@ -53,8 +53,17 @@ public static partial class Commands
             return 1;
         }
 
+        // A worker whose steps changed nothing that is watched would pass any gate: there is nothing to compare.
+        var views = Behaviour.Views(first, rules, compare);
+        if (workspace.Config.IsWorker && views.Where(view => view.Id is not (Response.StartStep or Response.EndStep)).All(view => view.Lines.Length == 0))
+        {
+            output.WriteLine("FAIL: no step of the worker changed anything that is watched, so a gate would pass whatever the worker does. Nothing was recorded.");
+            output.WriteLine($"Check that the databases, files, standIns or compareLog in {Workspace.FolderName}/config.json are what the worker changes, and that each step's trigger reaches it (waitForLog, or a longer quietMilliseconds for a worker that polls slowly).");
+            return 1;
+        }
+
         workspace.Write("scrub.json", rules);
-        workspace.Write("recording.json", new Recording([.. Behaviour.Views(first, rules, compare)], Recording.CurrentFormat));
+        workspace.Write("recording.json", new Recording([.. views], Recording.CurrentFormat));
         if (usesStandIns)
         {
             workspace.Write("outgoing.json", answers);

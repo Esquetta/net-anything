@@ -24,31 +24,32 @@ public static partial class AppRun
         await ResetDatabasesAsync(config, databases, workspace.RepoDirectory, appEnvironment);
         await using var standIns = await StandIns.StartAsync(config, storedAnswers);
         var files = new WatchedFiles(workspace.RepoDirectory, config.Files ?? []);
-        Watched.TryAdd(files, 0);
         var log = new WorkerLog();
         var printed = new AppOutput();
-        Process process;
-        lock (RestoreGate)
-        {
-            ThrowIfStopping();
-            process = Start(config.Start, config, workspace.RepoDirectory, appEnvironment, standIns.Expand, printed, log.Add);
-            _running = process;
-        }
-
+        Process? process = null;
+        Watched.TryAdd(files, 0);
         try
         {
+            lock (RestoreGate)
+            {
+                ThrowIfStopping();
+                // A tool started by a harness that ignores Ctrl+C would pass that on, and the worker could not be stopped gently.
+                WorkerSignal.AllowCtrlC();
+                process = Start(config.Start, config, workspace.RepoDirectory, appEnvironment, standIns.Expand, printed, log.Add);
+                _running = process;
+            }
+
             await WaitForReadyLogAsync(process, log, config);
             var effects = new Effects(config, databases, files, standIns, log);
 
             // What the worker did on its own while starting.
             var responses = new List<Response>();
-            var startMark = 0;
-            if (!await effects.SettleAsync(process, waitForLog: null, startMark))
+            if (!await effects.SettleAsync(process, waitForLog: null))
             {
                 throw new ToolException($"The worker did not settle within {config.StepTimeoutSeconds} seconds after starting: something kept changing.");
             }
 
-            responses.Add(effects.Take(new Response(Response.StartStep, 0, new Dictionary<string, string>(), [], null), startMark));
+            responses.Add(effects.Take(new Response(Response.StartStep, 0, new Dictionary<string, string>(), [], null)));
 
             using var handler = new HttpClientHandler { AllowAutoRedirect = false, CookieContainer = new CookieContainer() };
             using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(config.StepTimeoutSeconds) };
@@ -58,11 +59,10 @@ public static partial class AppRun
             var captured = new Dictionary<string, string>();
             foreach (var step in requests)
             {
-                var mark = log.Count;
                 var response = step.Run is not null
                     ? await TriggerAsync(config, workspace.RepoDirectory, step, appEnvironment, standIns.Expand, captured)
                     : await SendAsync(client, config.BaseUrl!, step, headers, bodies, captured);
-                if (response.Error is null && !await effects.SettleAsync(process, step.WaitForLog, mark))
+                if (response.Error is null && !await effects.SettleAsync(process, step.WaitForLog))
                 {
                     response = response with
                     {
@@ -77,10 +77,10 @@ public static partial class AppRun
                     throw new ToolException($"The worker exited with code {process.ExitCode} during step '{step.Id}'.");
                 }
 
-                responses.Add(effects.Take(response, mark));
+                responses.Add(effects.Take(response));
             }
 
-            responses.Add(await StopAsync(process, config, effects, log));
+            responses.Add(await StopAsync(process, config, effects));
             if (standIns.Unreachable.Count > 0)
             {
                 throw new ToolException($"The real service could not be reached: {string.Join(", ", standIns.Unreachable)}. It is needed once, while recording.");
@@ -104,19 +104,28 @@ public static partial class AppRun
             lock (RestoreGate)
             {
                 _running = null;
-                if (!process.HasExited)
+                try
                 {
-                    process.Kill(entireProcessTree: true);
-                    process.WaitForExit(5000);
+                    if (process is { HasExited: false })
+                    {
+                        process.Kill(entireProcessTree: true);
+                        process.WaitForExit(5000);
+                    }
                 }
-
-                if (Watched.TryRemove(files, out _))
+                catch (Exception error) when (error is InvalidOperationException or AggregateException or System.ComponentModel.Win32Exception)
                 {
-                    files.Restore();
+                    // Part of its tree could not be stopped; the folders are put back regardless.
+                }
+                finally
+                {
+                    if (Watched.TryRemove(files, out _))
+                    {
+                        files.Restore();
+                    }
                 }
             }
 
-            process.Dispose();
+            process?.Dispose();
         }
     }
 
@@ -243,13 +252,12 @@ public static partial class AppRun
     }
 
     // Asks the worker to stop as Ctrl+C would and records what it did while stopping.
-    private static async Task<Response> StopAsync(Process process, Config config, Effects effects, WorkerLog log)
+    private static async Task<Response> StopAsync(Process process, Config config, Effects effects)
     {
-        var mark = log.Count;
         var end = new Response(Response.EndStep, 0, new Dictionary<string, string>(), [], null);
         if (!WorkerSignal.RequestStop(process))
         {
-            return effects.Take(end with { Error = "the worker could not be asked to stop" }, mark);
+            return effects.Take(end with { Error = "the worker could not be asked to stop" });
         }
 
         try
@@ -258,33 +266,37 @@ public static partial class AppRun
         }
         catch (TimeoutException)
         {
-            return effects.Take(end with { Error = $"the worker did not stop within {config.StepTimeoutSeconds} seconds of being asked" }, mark);
+            return effects.Take(end with { Error = $"the worker did not stop within {config.StepTimeoutSeconds} seconds of being asked" });
         }
 
         // Calls it made just before exiting may still be arriving at the stand-ins.
         await Task.Delay(300);
-        return effects.Take(end, mark);
+        return effects.Take(end);
     }
 
     /// <summary>What a worker changes: databases, the watched folders, calls to stand-ins and the log lines the config compares.</summary>
     private sealed class Effects(Config config, Databases databases, WatchedFiles files, StandIns standIns, WorkerLog log)
     {
         private Databases.State _state = Databases.Empty;
-        private readonly Regex? _compareLog = config.CompareLog is null ? null : new Regex(config.CompareLog, RegexOptions.Multiline);
+        private readonly Regex? _compareLog = config.CompareLog is null ? null : Workspace.LogPattern(config.CompareLog);
+
+        // Log entries before this one belong to earlier steps. Each step takes up to where the last one stopped, so
+        // that no entry falls between two steps.
+        private int _logMark;
 
         /// <summary>
-        /// Waits until nothing has changed for quietMilliseconds, or until a log line after <paramref name="mark"/>
-        /// matches <paramref name="waitForLog"/>; false when that does not happen within stepTimeoutSeconds.
+        /// Waits until nothing has changed for quietMilliseconds, or until a log line of this step matches
+        /// <paramref name="waitForLog"/>; false when that does not happen within stepTimeoutSeconds.
         /// </summary>
-        public async Task<bool> SettleAsync(Process process, string? waitForLog, int mark)
+        public async Task<bool> SettleAsync(Process process, string? waitForLog)
         {
             var deadline = DateTime.UtcNow.AddSeconds(config.StepTimeoutSeconds);
             if (waitForLog is not null)
             {
-                var pattern = new Regex(waitForLog);
+                var pattern = Workspace.LogPattern(waitForLog);
                 while (DateTime.UtcNow < deadline && !process.HasExited)
                 {
-                    if (log.Since(mark).Any(entry => pattern.IsMatch(entry)))
+                    if (log.Since(_logMark).Any(entry => pattern.IsMatch(entry)))
                     {
                         return true;
                     }
@@ -315,9 +327,11 @@ public static partial class AppRun
             return process.HasExited;
         }
 
+        // When log lines are compared, a worker still logging is not done either.
         private string Fingerprint() =>
             string.Join('\u0001', DatabaseFingerprint(), files.Fingerprint(),
-                standIns.Any ? standIns.PendingCalls.ToString(System.Globalization.CultureInfo.InvariantCulture) : "");
+                standIns.Any ? standIns.PendingCalls.ToString(System.Globalization.CultureInfo.InvariantCulture) : "",
+                _compareLog is null ? "" : log.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
         // A database the worker has not created yet is a state like any other while waiting; if it stays that way,
         // reading it for the step reports the problem.
@@ -334,7 +348,7 @@ public static partial class AppRun
         }
 
         /// <summary>The step's answer with what the worker changed since the previous step.</summary>
-        public Response Take(Response response, int mark)
+        public Response Take(Response response)
         {
             if (databases.Any)
             {
@@ -343,11 +357,13 @@ public static partial class AppRun
                 _state = now;
             }
 
+            var entries = log.Since(_logMark);
+            _logMark += entries.Count;
             return response with
             {
                 Files = files.TakeChanges(),
                 Outgoing = standIns.Any ? standIns.TakeCalls() : null,
-                Log = _compareLog is null ? null : [.. log.Since(mark).Where(entry => _compareLog.IsMatch(entry))],
+                Log = _compareLog is null ? null : [.. entries.Where(entry => _compareLog.IsMatch(entry))],
             };
         }
     }

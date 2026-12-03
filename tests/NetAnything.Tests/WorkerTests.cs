@@ -55,6 +55,8 @@ public class WorkerTests
         Assert.Contains("log: warn: ", recording);
         Assert.Contains("Item bad has no price", recording);
         Assert.Contains("database: shop.Items + Id=3, Name=lamp, Price=1", recording);
+        // Only the log lines the config asks for.
+        Assert.DoesNotContain("Processed mug", recording);
         // What it did while stopping is a step of its own.
         Assert.Contains("\"(end)\"", recording);
         Assert.Contains("file: outbox/shutdown.txt: stopped cleanly", recording);
@@ -88,6 +90,58 @@ public class WorkerTests
 
         Assert.Equal(1, exitCode);
         Assert.Contains("did not log 'Never logged'", output);
+    }
+
+    [Fact]
+    public async Task A_worker_that_is_slower_than_the_quiet_period_fails_the_gate()
+    {
+        using var repo = WorkerRepo();
+        await repo.RecordAndCommit();
+
+        var (exitCode, output) = await repo.Run("worker-slow", "gate");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("=== drop-mug", output);
+    }
+
+    [Fact]
+    public async Task A_step_waits_for_its_log_line_and_fails_without_it()
+    {
+        using var repo = WorkerRepo(steps: $$"""[ {{Drop("drop-mug", "mug", ", \"waitForLog\": \"Processed mug\"")}}, {{Drop("drop-lamp", "lamp", ", \"waitForLog\": \"Never logged\"")}} ]""");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("drop-lamp: no log line matching 'Never logged'", output);
+        Assert.DoesNotContain("drop-mug:", output);
+    }
+
+    [Fact]
+    public async Task A_worker_whose_steps_change_nothing_watched_is_not_recorded()
+    {
+        using var repo = WorkerRepo("\"compareLog\": \"^never:\"",
+            $$"""[ { "id": "nothing", "run": { "command": "dotnet", "args": ["{{ToolDll}}", "fixture-cli", "greet", "x"] } } ]""");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("no step of the worker changed anything", output);
+    }
+
+    [Theory]
+    [InlineData("""{ "kind": "worker", "start": { "command": "dotnet" } }""", "nothing it changes")]
+    [InlineData("""{ "kind": "worker", "start": { "command": "dotnet" }, "compareLog": "(" }""", "not a valid regular expression")]
+    [InlineData("""{ "start": { "command": "dotnet" }, "baseUrl": "http://127.0.0.1:5106", "compareLog": "x" }""", "workers only")]
+    public async Task Record_refuses_a_worker_config_that_cannot_be_compared(string config, string named)
+    {
+        using var repo = WorkerRepo();
+        repo.Write(".netanything/config.json", config);
+        repo.Commit("another config");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains(named, output);
     }
 
     [Fact]
