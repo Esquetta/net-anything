@@ -15,12 +15,12 @@
   <Target Name="BuildCallHost" AfterTargets="Build">
     <MSBuild Projects="$(CallHostProject)" Targets="Restore" Properties="CallHostRestore=true" />
     <MSBuild Projects="$(CallHostProject)" Targets="Build"
-             Properties="TargetFramework=%(CallHostFramework.Identity);Configuration=$(Configuration);OutDir=$(ProjectDir)$(OutDir)callhost/%(CallHostFramework.Identity)/" />
+             Properties="TargetFramework=%(CallHostFramework.Identity);Configuration=$(Configuration);OutDir=$(TargetDir)callhost/%(CallHostFramework.Identity)/" />
   </Target>
 
   <Target Name="PublishCallHost" AfterTargets="Publish">
     <ItemGroup>
-      <CallHostFile Include="$(ProjectDir)$(OutDir)callhost/**/*" />
+      <CallHostFile Include="$(TargetDir)callhost/**/*" />
     </ItemGroup>
     <Copy SourceFiles="@(CallHostFile)" DestinationFiles="@(CallHostFile->'$(PublishDir)callhost/%(RecursiveDir)%(Filename)%(Extension)')" />
   </Target>

@@ -24,6 +24,10 @@ public class LibraryTests
           { "id": "remove-missing", "on": "cart", "call": "Remove", "args": ["chair"] },
           { "id": "other", "new": "Shop.Lib.Cart", "args": ["bo"], "save": "other" },
           { "id": "merge", "call": "Shop.Lib.Cart.Merge", "args": [{ "$saved": "cart" }, { "$saved": "other" }] },
+          { "id": "origin", "call": "Shop.Lib.Text.Origin" },
+          { "id": "lazy", "call": "Shop.Lib.Text.Lazy" },
+          { "id": "raw", "call": "Shop.Lib.Text.Raw" },
+          { "id": "read-input", "call": "Shop.Lib.Text.ReadInput" },
           { "id": "runtime", "call": "Shop.Lib.Text.RuntimeMajor" }
         ]
         """;
@@ -57,7 +61,7 @@ public class LibraryTests
         var (exitCode, output) = await repo.Run("", "gate");
 
         Assert.True(exitCode == 0, output);
-        Assert.Contains("17/17 steps match", output);
+        Assert.Contains("21/21 steps match", output);
         Assert.Contains("result: \\\"big-red-mug\\\"", recording);
         Assert.Contains("result: \\\"İSTANBUL\\\"", recording);
         Assert.Contains("result: \\\"ISTANBUL\\\"", recording);
@@ -73,6 +77,13 @@ public class LibraryTests
         Assert.Contains("exception-type: KeyNotFoundException", recording);
         // The original is called on the runtime it was built for.
         Assert.Contains("result: 8", recording);
+        // Public fields are part of a value; an error while reading a sequence is the call's own exception; what the
+        // library wrote straight to standard output is kept; a library reading the console reads nothing.
+        Assert.Contains("result:   \\\"Y\\\": 0", recording);
+        Assert.Contains("exception-type: InvalidOperationException", recording);
+        Assert.Contains("stdout: raw line", recording);
+        Assert.Contains("result: \\\"<end of input>\\\"", recording);
+        Assert.Contains("... and 500 more, sha256 ", recording);
     }
 
     [Fact]
@@ -85,7 +96,7 @@ public class LibraryTests
 
         // The only difference between the two builds of this library is the runtime it reports.
         Assert.Equal(1, exitCode);
-        Assert.Contains("16/17 steps match", output);
+        Assert.Contains("20/21 steps match", output);
         Assert.Contains("=== runtime", output);
         Assert.Contains("+result: 10", output);
     }
@@ -94,6 +105,9 @@ public class LibraryTests
     [InlineData("lib-result", "slug", "+result: \"big_red_mug\"")]
     [InlineData("lib-exception", "divide", "+exception-type: ArgumentException")]
     [InlineData("lib-state", "items", "\"mug\": 4")]
+    [InlineData("lib-field", "origin", "+result:   \"Y\": 1")]
+    [InlineData("lib-lazy", "lazy", "+exception-type: ArgumentException")]
+    [InlineData("lib-tail", "range", "+... and 500 more, sha256 ")]
     public async Task Gate_fails_and_names_the_call_when_the_library_behaves_differently(string variant, string step, string expectedLine)
     {
         using var repo = LibraryRepo();
@@ -107,6 +121,37 @@ public class LibraryTests
     }
 
     [Fact]
+    public async Task A_result_that_cannot_be_written_fails_the_step_instead_of_comparing_a_placeholder()
+    {
+        using var repo = LibraryRepo(steps: """[ { "id": "fragile", "call": "Shop.Lib.Text.Fragile" } ]""");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("fragile: the result could not be written as JSON (InvalidOperationException", output);
+    }
+
+    [Fact]
+    public async Task A_call_that_never_returns_fails_after_its_time_limit()
+    {
+        var config = $$"""
+            {
+              "kind": "library",
+              "build": { "command": "dotnet", "args": ["--version"] },
+              "assembly": "{{Library("net8.0")}}",
+              "stepTimeoutSeconds": 3
+            }
+            """;
+        using var repo = LibraryRepo(steps: """[ { "id": "hang", "call": "Shop.Lib.Text.Hang" }, { "id": "after", "call": "Shop.Lib.Text.Slug", "args": ["a b"] } ]""", config: config);
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("hang: the call did not return within 3 seconds", output);
+        Assert.Contains("after: not run: the call host stopped at an earlier step", output);
+    }
+
+    [Fact]
     public async Task A_call_that_fits_no_overload_is_refused_with_the_candidates()
     {
         using var repo = LibraryRepo(steps: """[ { "id": "wrong", "call": "Shop.Lib.Text.Slug", "args": [42] } ]""");
@@ -116,6 +161,40 @@ public class LibraryTests
         Assert.Equal(1, exitCode);
         Assert.Contains("wrong: Shop.Lib.Text.Slug: no overload takes these arguments", output);
         Assert.Contains("Slug(string title)", output);
+    }
+
+    [Fact]
+    public async Task Optional_parameters_may_be_left_out_and_a_signature_picks_between_overloads()
+    {
+        using var repo = LibraryRepo(steps: """
+            [
+              { "id": "greet", "call": "Shop.Lib.Text.Greet", "args": ["ana"] },
+              { "id": "greet-hi", "call": "Shop.Lib.Text.Greet", "args": ["ana", "Hi"] },
+              { "id": "nullable", "call": "Shop.Lib.Text.Kind", "args": [3], "signature": ["Nullable<int>"] },
+              { "id": "plain", "call": "Shop.Lib.Text.Kind", "args": [3], "signature": ["int"] }
+            ]
+            """);
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.True(exitCode == 0, output);
+        var recording = repo.Read(".netanything/recording.json");
+        Assert.Contains("result: \\\"Hello, ana\\\"", recording);
+        Assert.Contains("result: \\\"Hi, ana\\\"", recording);
+        Assert.Contains("result: \\\"nullable 3\\\"", recording);
+        Assert.Contains("result: \\\"int 3\\\"", recording);
+    }
+
+    [Fact]
+    public async Task Arguments_that_fit_two_overloads_are_refused_until_a_signature_picks_one()
+    {
+        using var repo = LibraryRepo(steps: """[ { "id": "kind", "call": "Shop.Lib.Text.Kind", "args": [3] } ]""");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("fit more than one overload; add a signature", output);
+        Assert.Contains("Kind(Nullable<int> count)", output);
     }
 
     [Fact]

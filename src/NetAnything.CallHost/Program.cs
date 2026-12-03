@@ -28,14 +28,20 @@ var printed = new StringWriter();
 var printedErrors = new StringWriter();
 Console.SetOut(printed);
 Console.SetError(printedErrors);
-protocol.WriteLine(JsonSerializer.Serialize(new Ready(RuntimeInformation.FrameworkDescription)));
+// The protocol owns standard input too: a library that reads the console reads nothing, not the next call.
+using var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
+Console.SetIn(TextReader.Null);
+
+// Every protocol line starts with a mark the tool chose; any other line on standard output was written by the library
+// past Console.Out, and the tool keeps it as that call's output.
+var mark = Environment.GetEnvironmentVariable("NETANYTHING_CALLHOST_MARK") ?? "";
+protocol.WriteLine(mark + JsonSerializer.Serialize(new Ready(RuntimeInformation.FrameworkDescription)));
 
 var calls = new Calls(library, printed, printedErrors);
-using var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
 while (input.ReadLine() is { } line)
 {
     var step = JsonSerializer.Deserialize<CallStep>(line, Calls.ProtocolJson)!;
-    protocol.WriteLine(JsonSerializer.Serialize(calls.Run(step), Calls.ProtocolJson));
+    protocol.WriteLine(mark + JsonSerializer.Serialize(calls.Run(step), Calls.ProtocolJson));
 }
 
 return 0;

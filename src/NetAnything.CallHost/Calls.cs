@@ -31,6 +31,7 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
     private static readonly JsonSerializerOptions ResultJson = new()
     {
         WriteIndented = true,
+        IncludeFields = true,
         ReferenceHandler = ReferenceHandler.IgnoreCycles,
         MaxDepth = 32,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
@@ -41,6 +42,9 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
     private static readonly JsonSerializerOptions ArgumentJson = new()
     {
         PropertyNameCaseInsensitive = true,
+        IncludeFields = true,
+        // A misspelt member of an argument object must not be dropped silently.
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         Converters = { new JsonStringEnumConverter() },
     };
 
@@ -50,35 +54,57 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
     {
         printed.GetStringBuilder().Clear();
         printedErrors.GetStringBuilder().Clear();
-        var culture = step.Culture is null ? CultureInfo.InvariantCulture : CultureInfo.GetCultureInfo(step.Culture);
-        CultureInfo.CurrentCulture = culture;
-        CultureInfo.CurrentUICulture = culture;
-        CultureInfo.DefaultThreadCurrentCulture = culture;
-        CultureInfo.DefaultThreadCurrentUICulture = culture;
         try
         {
+            CultureInfo culture;
+            try
+            {
+                culture = step.Culture is null ? CultureInfo.InvariantCulture : CultureInfo.GetCultureInfo(step.Culture);
+            }
+            catch (CultureNotFoundException)
+            {
+                throw new CallException($"there is no culture '{step.Culture}'");
+            }
+
+            CultureInfo.CurrentCulture = culture;
+            CultureInfo.CurrentUICulture = culture;
+            CultureInfo.DefaultThreadCurrentCulture = culture;
+            CultureInfo.DefaultThreadCurrentUICulture = culture;
+
             var lines = new List<string>();
             var (member, target, arguments) = Resolve(step);
             object? result;
+            Sequence? sequence = null;
             try
             {
                 result = member is ConstructorInfo constructor ? constructor.Invoke(arguments) : ((MethodInfo)member).Invoke(target, arguments);
                 result = Await(member, result);
+                // A sequence is read here: an error while reading it is the call's own exception.
+                if (result is IEnumerable items and not string and not IDictionary)
+                {
+                    sequence = Sequence.Read(items);
+                }
             }
             catch (Exception thrown)
             {
+                RequireLoadable();
                 lines.Add($"exception-type: {Unwrap(thrown).GetType().Name}");
                 lines.AddRange(Printed());
                 return new CallReply(step.Id, [.. lines]);
             }
 
+            RequireLoadable();
             if (member is ConstructorInfo)
             {
                 lines.Add($"created: {member.DeclaringType!.FullName}");
             }
             else if (ReturnsSomething((MethodInfo)member))
             {
-                lines.AddRange(Render(result).Select(line => "result: " + line));
+                lines.AddRange(Render(sequence?.Items ?? result).Select(line => "result: " + line));
+                if (sequence is not null)
+                {
+                    lines.AddRange(sequence.Rest());
+                }
             }
 
             var parameters = member is MethodBase method ? method.GetParameters() : [];
@@ -145,51 +171,83 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
         return result;
     }
 
-    /// <summary>The value as indented JSON lines.</summary>
+    // A dependency the host could not load fails the same way before and after a change; that is no comparison.
+    private void RequireLoadable()
+    {
+        var missing = library.TakeUnresolved();
+        if (missing.Count > 0)
+        {
+            throw new CallException($"the library needs {string.Join(", ", missing)}, which the call host could not load. Build it with its dependencies next to it (for a class library: -p:CopyLocalLockFileAssemblies=true).");
+        }
+    }
+
+    /// <summary>The value as indented JSON lines. A value that cannot be written fails the step: a placeholder would hide any change in it.</summary>
     private static IEnumerable<string> Render(object? value)
     {
         string json;
-        var more = 0;
         try
         {
-            if (value is IEnumerable sequence and not string and not IDictionary)
-            {
-                var items = new List<object?>();
-                foreach (var item in sequence)
-                {
-                    if (items.Count < MaxItems)
-                    {
-                        items.Add(item);
-                    }
-                    else
-                    {
-                        more++;
-                    }
-                }
-
-                value = items;
-            }
-
             json = value is null ? "null" : JsonSerializer.Serialize(value, value.GetType(), ResultJson);
-            // An object with no public properties says nothing as JSON; its own text is what it shows.
+            // An object with no public properties or fields says nothing as JSON; its own text is what it shows.
             if (json == "{}" && value!.GetType().GetMethod(nameof(ToString), Type.EmptyTypes)!.DeclaringType != typeof(object))
             {
                 json = JsonSerializer.Serialize(value.ToString(), ResultJson);
             }
         }
-        catch (Exception error) when (error is NotSupportedException or JsonException or InvalidOperationException or ArgumentException)
+        catch (Exception error)
         {
-            json = JsonSerializer.Serialize($"<not serializable: {value}>", ResultJson);
+            var cause = error is TargetInvocationException { InnerException: { } inner } ? inner : error;
+            throw new CallException($"the result could not be written as JSON ({cause.GetType().Name}: {cause.Message}). Save it and call one of its properties instead.");
         }
 
-        var lines = json.ReplaceLineEndings("\n").Split('\n').ToList();
-        if (more > 0)
-        {
-            lines.Add($"... and {more} more");
-        }
-
-        return lines;
+        return json.ReplaceLineEndings("\n").Split('\n');
     }
+
+    /// <summary>
+    /// A sequence read once: its first items are compared as JSON; the rest by count and a hash of each item's JSON,
+    /// so that a change far down still shows. Reading stops at <see cref="MaxRead"/> items.
+    /// </summary>
+    private sealed class Sequence
+    {
+        private const int MaxRead = 100_000;
+
+        public List<object?> Items { get; } = [];
+
+        private int _more;
+        private bool _endless;
+        private readonly System.Security.Cryptography.IncrementalHash _hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+
+        public static Sequence Read(IEnumerable items)
+        {
+            var sequence = new Sequence();
+            foreach (var item in items)
+            {
+                if (sequence.Items.Count < MaxItems)
+                {
+                    sequence.Items.Add(item);
+                    continue;
+                }
+
+                if (sequence.Items.Count + sequence._more >= MaxRead)
+                {
+                    sequence._endless = true;
+                    break;
+                }
+
+                sequence._more++;
+                sequence._hash.AppendData(JsonSerializer.SerializeToUtf8Bytes(item, item?.GetType() ?? typeof(object), CompactJson));
+                sequence._hash.AppendData("\n"u8);
+            }
+
+            return sequence;
+        }
+
+        public IEnumerable<string> Rest() => _more == 0
+            ? []
+            : [$"... and {_more}{(_endless ? " or more" : "")} more, sha256 {Convert.ToHexString(_hash.GetHashAndReset()).ToLowerInvariant()}"];
+    }
+
+    private static readonly JsonSerializerOptions CompactJson = new(ResultJson) { WriteIndented = false };
 
     private (MemberInfo Member, object? Target, object?[] Arguments) Resolve(CallStep step)
     {
@@ -246,15 +304,12 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
             throw new CallException($"{described}: no public, non-generic member of that name");
         }
 
-        var shaped = all.Where(candidate => candidate.GetParameters().Length == args.Length
-            && (step.Signature is null || Matches(candidate.GetParameters(), step.Signature))).ToList();
-        var fitting = new List<(MethodBase Member, object?[] Arguments)>();
-        foreach (var candidate in shaped)
+        // An overload that takes exactly these arguments comes first; only when none does are optional parameters
+        // left out, so that adding an optional parameter to the library never changes which overload a step calls.
+        var fitting = Fitting(all, args, step.Signature, withDefaults: false);
+        if (fitting.Count == 0 && step.Signature is null)
         {
-            if (TryConvert(candidate.GetParameters(), args, out var converted))
-            {
-                fitting.Add((candidate, converted));
-            }
+            fitting = Fitting(all, args, signature: null, withDefaults: true);
         }
 
         return fitting.Count switch
@@ -265,6 +320,24 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
         };
     }
 
+    private List<(MethodBase Member, object?[] Arguments)> Fitting(List<MethodBase> all, JsonElement[] args, string[]? signature, bool withDefaults)
+    {
+        var fitting = new List<(MethodBase Member, object?[] Arguments)>();
+        foreach (var candidate in all)
+        {
+            var parameters = candidate.GetParameters();
+            var shaped = withDefaults
+                ? parameters.Length > args.Length && parameters.Skip(args.Length).All(parameter => parameter.HasDefaultValue)
+                : parameters.Length == args.Length && (signature is null || Matches(parameters, signature));
+            if (shaped && TryConvert(parameters, args, out var converted))
+            {
+                fitting.Add((candidate, converted));
+            }
+        }
+
+        return fitting;
+    }
+
     private bool TryConvert(ParameterInfo[] parameters, JsonElement[] args, out object?[] converted)
     {
         converted = new object?[parameters.Length];
@@ -272,6 +345,13 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
         {
             var parameter = parameters[index];
             var type = parameter.ParameterType.IsByRef ? parameter.ParameterType.GetElementType()! : parameter.ParameterType;
+            if (index >= args.Length)
+            {
+                // Left out: the parameter's own default, as the compiler would pass it.
+                converted[index] = parameter.DefaultValue is DBNull ? null : parameter.DefaultValue;
+                continue;
+            }
+
             var arg = args[index];
             if (parameter.IsOut && !parameter.IsIn)
             {
@@ -314,7 +394,8 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
         parameters.Length == signature.Length && parameters.Zip(signature).All(pair =>
         {
             var type = pair.First.ParameterType.IsByRef ? pair.First.ParameterType.GetElementType()! : pair.First.ParameterType;
-            return (Aliases.TryGetValue(pair.Second, out var alias) && alias == type) || type.Name == pair.Second || type.FullName == pair.Second;
+            return (Aliases.TryGetValue(pair.Second, out var alias) && alias == type) || type.Name == pair.Second || type.FullName == pair.Second
+                || TypeName(type) == pair.Second.Replace(" ", "").Replace(",", ", ");
         });
 
     internal static string Describe(MethodBase member) =>

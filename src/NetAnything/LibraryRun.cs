@@ -32,14 +32,16 @@ public static partial class AppRun
         Watched.TryAdd(files, 0);
         try
         {
+            var mark = $"<net-anything {Guid.NewGuid():N}> ";
             lock (RestoreGate)
             {
                 ThrowIfStopping();
-                host = StartHost(runtime, assembly, workspace.RepoDirectory, appEnvironment, standIns, printed);
+                host = StartHost(runtime, assembly, workspace.RepoDirectory, appEnvironment, standIns, printed, mark);
                 _running = host;
             }
 
-            var ready = await ReadLineAsync(host, TimeSpan.FromSeconds(config.ReadyTimeoutSeconds));
+            var written = new List<string>();
+            var ready = await ReadLineAsync(host, mark, TimeSpan.FromSeconds(config.ReadyTimeoutSeconds), written);
             if (ready is null || !ready.StartsWith('{'))
             {
                 throw new AppStartException($"The call host could not load {Path.GetRelativePath(workspace.RepoDirectory, assembly)} on {runtime}{(ready is null ? "" : ": " + ready)}. Is that runtime installed?");
@@ -68,7 +70,8 @@ public static partial class AppRun
                     var call = JsonSerializer.Serialize(new { step.Id, step.New, step.Call, step.On, step.Args, step.Save, step.Signature, step.Culture }, HostJson);
                     await host.StandardInput.WriteLineAsync(call);
                     await host.StandardInput.FlushAsync();
-                    var line = await ReadLineAsync(host, TimeSpan.FromSeconds(config.StepTimeoutSeconds));
+                    written.Clear();
+                    var line = await ReadLineAsync(host, mark, TimeSpan.FromSeconds(config.StepTimeoutSeconds), written);
                     if (line is null)
                     {
                         // A call that never returns, or one that took the process down (a stack overflow, Environment.Exit).
@@ -87,9 +90,10 @@ public static partial class AppRun
                     else
                     {
                         var reply = JsonSerializer.Deserialize<HostReply>(line, HostJson)!;
+                        // What the library wrote straight to standard output is part of what the call did.
                         response = reply.Error is not null
                             ? response with { Error = reply.Error }
-                            : response with { Body = string.Join('\n', reply.Lines) };
+                            : response with { Body = string.Join('\n', reply.Lines.Concat(written.Select(text => "stdout: " + text))) };
                     }
                 }
 
@@ -263,13 +267,15 @@ public static partial class AppRun
         return start;
     }
 
-    private static Process StartHost(string runtime, string assembly, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment, StandIns standIns, AppOutput printed)
+    private static Process StartHost(string runtime, string assembly, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment, StandIns standIns, AppOutput printed, string mark)
     {
         var start = HostStart(runtime, assembly, repoDirectory, appEnvironment);
         foreach (var name in start.Environment.Keys.ToList())
         {
             start.Environment[name] = standIns.Expand(start.Environment[name] ?? "");
         }
+
+        start.Environment["NETANYTHING_CALLHOST_MARK"] = mark;
 
         var host = Process.Start(start) ?? throw new ToolException("The call host did not start.");
         // Standard output is the protocol, read line by line; standard error is kept to explain a failure.
@@ -278,17 +284,39 @@ public static partial class AppRun
         return host;
     }
 
-    // One line of the protocol, or null when the host closed it or did not answer in time.
-    private static async Task<string?> ReadLineAsync(Process host, TimeSpan timeout)
+    /// <summary>
+    /// The next protocol line (without its mark), or null when the host closed its output or did not answer in time.
+    /// Lines without the mark were written by the library itself, past Console.Out; they go to <paramref name="written"/>.
+    /// The time limit does not rely on cancelling the read, which a synchronous pipe may ignore.
+    /// </summary>
+    private static async Task<string?> ReadLineAsync(Process host, string mark, TimeSpan timeout, List<string>? written = null)
     {
-        using var cancel = new CancellationTokenSource(timeout);
-        try
+        var deadline = DateTime.UtcNow + timeout;
+        while (true)
         {
-            return await host.StandardOutput.ReadLineAsync(cancel.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            return null;
+            var left = deadline - DateTime.UtcNow;
+            if (left <= TimeSpan.Zero)
+            {
+                return null;
+            }
+
+            string? line;
+            try
+            {
+                // After a timeout the host is stopped, so the read left behind never meets another one.
+                line = await host.StandardOutput.ReadLineAsync().WaitAsync(left);
+            }
+            catch (TimeoutException)
+            {
+                return null;
+            }
+
+            if (line is null || line.StartsWith(mark, StringComparison.Ordinal))
+            {
+                return line?[mark.Length..];
+            }
+
+            written?.Add(line);
         }
     }
 }

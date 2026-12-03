@@ -29,7 +29,33 @@ public static class Text
 
     public static string Price(decimal amount) => amount.ToString("C", CultureInfo.CurrentCulture);
 
-    public static IEnumerable<int> Range(int count) => Enumerable.Range(0, count);
+    public static IEnumerable<int> Range(int count) =>
+        Enumerable.Range(0, count).Select(item => Variant.Current == "lib-tail" && item == 1200 ? -1 : item);
+
+    // A value with public fields only.
+    public static Point Origin() => new() { X = 0, Y = Variant.Current == "lib-field" ? 1 : 0 };
+
+    // A result whose property throws when it is read.
+    public static Fragile Fragile() => new();
+
+    // A sequence that fails while it is being read, after the call has returned.
+    public static IEnumerable<int> Lazy()
+    {
+        yield return 1;
+        throw Variant.Current == "lib-lazy" ? new ArgumentException("lazy") : new InvalidOperationException("lazy");
+    }
+
+    // Writes past Console.Out, straight to the process's standard output.
+    public static void Raw()
+    {
+        using var stdout = Console.OpenStandardOutput();
+        stdout.Write(System.Text.Encoding.UTF8.GetBytes("raw line\n"));
+        stdout.Flush();
+    }
+
+    public static void Hang() => Thread.Sleep(Timeout.Infinite);
+
+    public static string ReadInput() => Console.ReadLine() ?? "<end of input>";
 
     public static async Task<int> CountWordsAsync(string text)
     {
@@ -40,6 +66,25 @@ public static class Text
     public static void Shout(string text) => Console.WriteLine(text.ToUpperInvariant() + "!");
 
     public static int RuntimeMajor => Environment.Version.Major;
+
+    public static string Greet(string name, string greeting = "Hello") => $"{greeting}, {name}";
+
+    public static string Kind(int count) => $"int {count}";
+
+    public static string Kind(int? count) => $"nullable {count}";
+}
+
+public struct Point
+{
+    public int X;
+    public int Y;
+}
+
+public sealed class Fragile
+{
+    public string Name => "fragile";
+
+    public int Broken => throw new InvalidOperationException("read me and I fail");
 }
 
 public sealed class Cart(string owner)
