@@ -79,9 +79,12 @@ public static partial class Behaviour
         static IEnumerable<string> Lines(string text) =>
             text.Length == 0 ? [] : text.ReplaceLineEndings("\n").TrimEnd('\n').Split('\n');
 
-        // A crash is compared by its exception type. Its exit code is the runtime's, and differs between systems.
-        var exception = response.Status != 0 ? ExceptionType().Match(response.Stderr!) : Match.Empty;
-        List<string> lines = [exception.Success ? "exit-code: <UNHANDLED-EXCEPTION>" : $"exit-code: {response.Status}"];
+        // A crash is what .NET prints for an unhandled exception, with the runtime's own exit code for it: compared by
+        // the exception type, not its message, stack trace or that exit code, which differs between systems. What the
+        // program printed before it is compared as usual. An error the program reports itself is not a crash.
+        var crash = response.Status is WindowsCrashExitCode or UnixCrashExitCode ? RunCrash().Match(response.Stderr!) : Match.Empty;
+        var stderr = crash.Success ? response.Stderr![..crash.Index] : response.Stderr!;
+        List<string> lines = [crash.Success ? "exit-code: <UNHANDLED-EXCEPTION>" : $"exit-code: {response.Status}"];
         var incomparable = rules.FirstOrDefault(rule => rule.Incomparable && AppliesTo(rule, response));
         if (incomparable is not null)
         {
@@ -90,9 +93,11 @@ public static partial class Behaviour
         else
         {
             lines.AddRange(Lines(Scrub(response.Body ?? "", "body", response, rules)).Select(line => "stdout: " + line));
-            lines.AddRange(exception.Success
-                ? [$"exception-type: {exception.Groups[1].Value}"]
-                : Lines(Scrub(response.Stderr!, "body", response, rules)).Select(line => "stderr: " + line));
+            lines.AddRange(Lines(Scrub(stderr, "body", response, rules)).Select(line => "stderr: " + line));
+            if (crash.Success)
+            {
+                lines.Add($"exception-type: {crash.Groups[1].Value}");
+            }
         }
 
         lines.AddRange((response.Files ?? []).Select(change => "file: " + Scrub(change, "body", response, rules)));
@@ -255,11 +260,6 @@ public static partial class Behaviour
     /// <summary>Stands for the system's temporary folder on the machine the tool runs on.</summary>
     public const string TempPathToken = "{tempPath}";
 
-    // A duration in milliseconds is a measurement even when two runs happen to agree; one in seconds can be data
-    // ("expires in 30 seconds") and is only scrubbed where two runs showed it changing.
-    private static bool ShowsMilliseconds(ScrubRule rule, Response response) =>
-        Texts(rule, response).SelectMany(text => Regex.Matches(text, Pattern(rule))).Any(match => match.Groups[2].Value.StartsWith("m", StringComparison.OrdinalIgnoreCase));
-
     /// <summary>Stands for the UTC offset of the time zone of the machine the tool runs on, as "+03:00" or "+0300".</summary>
     public const string LocalOffsetToken = "{localOffset}";
 
@@ -330,14 +330,28 @@ public static partial class Behaviour
         var removed = expected.Except(actual).Select(line => "-" + line);
         var added = actual.Except(expected).Select(line => "+" + line);
         string[] changed = [.. removed, .. added];
-        return changed.Length > 0 ? changed : [.. expected.Select(line => " " + line)];
+        if (changed.Length > 0 || expected.Length != actual.Length || expected.Concat(actual).Any(line => line.StartsWith(ErrorPrefix, StringComparison.Ordinal)))
+        {
+            return changed.Length > 0 ? changed : [.. expected.Select(line => " " + line)];
+        }
+
+        // Same lines, another order (or another count of a repeated line): show both in full.
+        return ["the same lines in another order:", .. expected.Select(line => "-" + line), .. actual.Select(line => "+" + line)];
     }
 
     // ASP.NET Core developer exception page ("<div class="titleerror">Type: message</div>"), the classic ASP.NET
     // error page ("<b> Exception Details: </b>Namespace.Type: message") or a plain-text dump ("Namespace.Type: message").
     // ... or what .NET prints when a console program crashes ("Unhandled exception. Namespace.Type: message").
-    [GeneratedRegex(@"(?:class=""titleerror"">\s*|Exception Details: </b>\s*|Unhandled exception\.\s*|^)(?:[\w.]+\.)?(\w+(?:Exception|Error)):", RegexOptions.Multiline)]
+    [GeneratedRegex(@"(?:class=""titleerror"">\s*|Exception Details: </b>\s*|^)(?:[\w.]+\.)?(\w+(?:Exception|Error)):", RegexOptions.Multiline)]
     private static partial Regex ExceptionType();
+
+    // What .NET prints when a console program crashes: "Unhandled exception. Namespace.Type: message".
+    [GeneratedRegex(@"^Unhandled exception\.\s*(?:[\w.]+\.)?(\w+)(?::|\r?$)", RegexOptions.Multiline)]
+    private static partial Regex RunCrash();
+
+    // The exit code of a process that ended on an unhandled exception: 0xE0434352 on Windows, SIGABRT elsewhere.
+    private const int WindowsCrashExitCode = unchecked((int)0xE0434352);
+    private const int UnixCrashExitCode = 134;
 
     [GeneratedRegex(@"<[A-Z0-9-]+>")]
     private static partial Regex Placeholder();
@@ -378,10 +392,14 @@ public static partial class Behaviour
             @"(?i)\b" + MachineNameToken + @"\b", "<MACHINE>"), Matches),
         new(new ScrubRule("Path in the system's temporary folder: a scratch name per run, another folder on another machine.", ["body"],
             TempPathToken + @"[^\s""'<>|]*", "<TEMP-PATH>"), Matches),
-        new(new ScrubRule("Duration a program measured (Stopwatch.Elapsed): differs on every run and every machine.", ["body"],
-            @"\b\d{2}:\d{2}:\d{2}\.\d{7}\b", "<ELAPSED>"), Matches),
-        new(new ScrubRule("Duration a program reported (\"took 12 ms\"): differs on every run and every machine.", ["body"],
-            @"(?i)\b(took|in|after|elapsed:?|duration:?)\s+\d+(?:[.,]\d+)?\s?(ms|milliseconds?|s|secs?|seconds?)\b", "${1} <ELAPSED>"), ShowsMilliseconds),
+        // Durations: in milliseconds always a measurement; in seconds or as a TimeSpan possibly data ("expires in
+        // 30 s", a configured timeout), so those are scrubbed only where two runs showed them changing.
+        new(new ScrubRule("Duration a program measured (Stopwatch.Elapsed): differs from run to run.", ["body"],
+            @"\b\d{2}:\d{2}:\d{2}\.\d{7}\b", "<ELAPSED>")),
+        new(new ScrubRule("Duration in milliseconds a program reported (\"took 12 ms\"): differs on every run and every machine.", ["body"],
+            @"(?i)\b(took|in|after|elapsed:?|duration:?)\s+\d+(?:[.,]\d+)?\s?(ms|milliseconds?)\b", "${1} <ELAPSED>"), Matches),
+        new(new ScrubRule("Duration in seconds a program reported (\"took 3 s\"): differed between two runs.", ["body"],
+            @"(?i)\b(took|in|after|elapsed:?|duration:?)\s+\d+(?:[.,]\d+)?\s?(s|secs?|seconds?)\b", "${1} <ELAPSED>")),
         new(new ScrubRule("GUID generated at run time.", ["body", "cookie", "header", "outgoing"],
             @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "<GUID>")),
         new(new ScrubRule("Date and time rendered from the clock (ISO 8601).", ["body", "outgoing"],

@@ -14,6 +14,7 @@ public sealed record StartConfig(
 /// <param name="Kind">"http" for an app that answers requests, "console" for a program whose runs are the steps.</param>
 /// <param name="Files">Console only: folders whose changes after each step are compared, and put back after every run.</param>
 /// <param name="StepTimeoutSeconds">Console only: a run that takes longer fails.</param>
+/// <param name="Build">Console only: run once before the steps, its output not recorded, so that <c>dotnet run --no-build</c> prints only what the program prints.</param>
 public sealed record Config(
     StartConfig Start,
     string? BaseUrl = null,
@@ -27,7 +28,8 @@ public sealed record Config(
     StandInConfig[]? StandIns = null,
     string Kind = Config.Http,
     string[]? Files = null,
-    int StepTimeoutSeconds = 60)
+    int StepTimeoutSeconds = 60,
+    StartConfig? Build = null)
 {
     public const string Http = "http";
     public const string Console = "console";
@@ -109,9 +111,9 @@ public sealed class Workspace(string repoDirectory)
                 throw new ToolException($"{FolderName}/config.json has a baseUrl, but a console program has no address.");
             }
 
-            if (!config.IsConsole && config.Files is not null)
+            if (!config.IsConsole && (config.Files is not null || config.Build is not null))
             {
-                throw new ToolException($"{FolderName}/config.json lists files, which are compared for console programs only.");
+                throw new ToolException($"{FolderName}/config.json has files or a build command, which are for console programs only.");
             }
 
             foreach (var folder in config.Files ?? [])
@@ -119,8 +121,11 @@ public sealed class Workspace(string repoDirectory)
                 // The folders are put back after every run: that must never reach outside them, or into the repo itself.
                 var full = System.IO.Path.GetFullPath(System.IO.Path.Combine(RepoDirectory, folder));
                 var relative = System.IO.Path.GetRelativePath(RepoDirectory, full).Replace('\\', '/');
+                // Every part is checked, in any letter case; "~" (a Windows short name such as GIT~1) and ":" (a drive
+                // or an alternate stream) could name the same folders another way.
                 if (System.IO.Path.IsPathRooted(folder) || relative == "." || relative.StartsWith("..", StringComparison.Ordinal)
-                    || relative.Split('/')[0] is ".git" or FolderName)
+                    || folder.IndexOfAny(['~', ':']) >= 0
+                    || relative.Split('/').Any(part => part.Equals(".git", StringComparison.OrdinalIgnoreCase) || part.Equals(FolderName, StringComparison.OrdinalIgnoreCase)))
                 {
                     throw new ToolException($"{FolderName}/config.json lists files '{folder}'. List folders inside the repository that the program writes to, not the repository itself, .git or {FolderName}.");
                 }

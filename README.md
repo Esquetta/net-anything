@@ -4,7 +4,7 @@ Record how an app behaves, let your coding agent upgrade it, and gate on identic
 
 Upgrade tooling stops at "it builds and the tests pass". `net-anything` records what the running app answered before the upgrade and refuses the upgrade until it answers the same way afterwards. It is a tool your agent drives; it never calls a model itself.
 
-Status: early, not yet on NuGet. It covers the HTTP responses of an app, what each request leaves in its database, and the calls it makes to other HTTP services. It has been tried on an ASP.NET Core upgrade from .NET 8 to .NET 10, on one ASP.NET MVC 5 app ported to ASP.NET Core, and on a Web Forms app and a WCF service gated against themselves. See [docs/STATUS.md](https://github.com/Esquetta/net-anything/blob/main/docs/STATUS.md) for what is verified and what is not.
+Status: early, not yet on NuGet. It covers the HTTP responses of an app, or the runs of a console program, with what each step leaves in its database or files and the calls it makes to other HTTP services. It has been tried on an ASP.NET Core upgrade from .NET 8 to .NET 10, on one ASP.NET MVC 5 app ported to ASP.NET Core, and on a Web Forms app and a WCF service gated against themselves. See [docs/STATUS.md](https://github.com/Esquetta/net-anything/blob/main/docs/STATUS.md) for what is verified and what is not.
 
 `record` and `gate` start your app and send it real requests. Run them on a copy, against a test database.
 
@@ -108,6 +108,37 @@ Use a start command that builds the current code, and point the app at a test da
 ```
 
 A step sends a `form` or a `body`, not both. A body is sent as JSON unless `headers` gives another content type.
+
+### Console programs
+
+For a program you run from the command line, each step is one run of it:
+
+```json
+{
+  "kind": "console",
+  "build": { "command": "dotnet", "args": ["build", "src/Cli", "-v", "q", "-nologo"] },
+  "start": { "command": "dotnet", "args": ["run", "--project", "src/Cli", "--no-build", "--no-launch-profile", "--"] },
+  "files": ["samples/"],
+  "stepTimeoutSeconds": 60
+}
+```
+
+```json
+[
+  { "id": "version", "args": ["--version"] },
+  { "id": "check", "args": ["check", "samples/Order.cs"] },
+  { "id": "from-stdin", "args": ["format"], "stdin": "class A{void B(){var x=1;}}" },
+  { "id": "token", "args": ["login"], "environment": { "SHOP_USER": "test" }, "capture": { "token": "token: (\\S+)" } },
+  { "id": "use-token", "args": ["orders", "--token", "{{token}}"] }
+]
+```
+
+- Steps run in order, each a fresh process with the step's `args` after the start command's. They share the file system and the database, as requests share a cookie jar.
+- Compared per step: the exit code, standard output and standard error line by line, what changed in the folders in `files` (text files line by line, others by hash, deletions), and databases and calls to other services as for an HTTP app. An unhandled exception is compared by its type; its message, stack trace and the runtime's exit code are not.
+- The folders in `files` are put back as they were after every run, so two runs start from the same files and your working tree stays clean.
+- `build` runs once before the steps and its output is not recorded. Use it with `dotnet run --no-build`: `dotnet run` alone prints build warnings into the program's output.
+- A step that runs longer than `stepTimeoutSeconds` fails.
+- If the program prints in a different order from run to run (work done in parallel), `record` says so; give each step a smaller input.
 
 ### When the changed app starts differently
 

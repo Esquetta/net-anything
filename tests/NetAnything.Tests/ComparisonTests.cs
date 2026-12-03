@@ -187,6 +187,14 @@ public class ComparisonTests
     }
 
     [Fact]
+    public void Lines_in_another_order_are_shown_as_such()
+    {
+        var diff = Assert.Single(Diff(Html("check", 200, "a\nb"), Html("check", 200, "b\na")));
+
+        Assert.Equal(["the same lines in another order:", "-status: 200", "-content-type: text/html", "-a", "-b", "+status: 200", "+content-type: text/html", "+b", "+a"], diff.Lines);
+    }
+
+    [Fact]
     public void The_machine_name_is_scrubbed_from_a_header()
     {
         static Response Run(string machine) =>

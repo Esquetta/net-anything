@@ -160,6 +160,8 @@ public static partial class AppRun
         {
             // It had already exited.
         }
+
+        RestoreWatchedFiles();
     }
 
     // An app left running on the address would answer instead of the code under test.

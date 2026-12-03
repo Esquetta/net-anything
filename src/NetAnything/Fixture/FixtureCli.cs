@@ -64,6 +64,48 @@ public static class FixtureCli
                 Console.WriteLine($"used a token of {token.Length} characters");
                 return 0;
 
+            case ["edit-seed"]:
+                // Changes and removes files that were there before the run.
+                File.AppendAllText(Path.Combine("out", "seed.txt"), "edited\n");
+                File.Delete(Path.Combine("out", "old.txt"));
+                File.WriteAllBytes(Path.Combine("out", "blob.bin"), [0, 1, 2, variant == "cli-binary" ? (byte)4 : (byte)3]);
+                return 0;
+
+            case ["link", var target]:
+                // A program that links its output folder elsewhere; the tool must never follow it.
+                var link = Path.Combine("out", "link");
+                Directory.CreateDirectory("out");
+                if (OperatingSystem.IsWindows())
+                {
+                    using var mklink = Process.Start(new ProcessStartInfo("cmd", ["/c", "mklink", "/J", link, target]) { RedirectStandardOutput = true, UseShellExecute = false })!;
+                    mklink.WaitForExit();
+                }
+                else
+                {
+                    Directory.CreateSymbolicLink(link, target);
+                }
+
+                return 0;
+
+            case ["validate"]:
+                // An error the program reports itself, with its own exit code: not a crash.
+                Console.Error.WriteLine("ValidationError: name required");
+                Console.Error.WriteLine("see --help");
+                return variant == "cli-validate" ? 1 : 2;
+
+            case ["expires"]:
+                Console.WriteLine($"took {Random.Shared.Next(1, 50)} ms");
+                Console.WriteLine(variant == "cli-expiry" ? "the token expires in 3600 s" : "the token expires in 30 s");
+                return 0;
+
+            case ["timeout"]:
+                Console.WriteLine($"configured timeout {TimeSpan.FromMinutes(30)}");
+                return 0;
+
+            case ["crash-after-output"]:
+                Console.Error.WriteLine(variant == "cli-warning" ? "warning: disk almost full" : "warning: cache is cold");
+                throw new InvalidOperationException($"crashed at {DateTime.Now:O}");
+
             case ["slow"]:
                 if (variant == "cli-slow")
                 {

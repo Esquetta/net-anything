@@ -110,8 +110,115 @@ public class ConsoleTests
         Assert.Contains("src/Greeter.cs", output);
     }
 
+    [Fact]
+    public async Task A_build_command_runs_first_and_a_failing_build_stops_the_run_with_its_output()
+    {
+        var toolDll = typeof(Cli).Assembly.Location.Replace("\\", "/");
+        string Config(string buildArgs) => $$"""
+            {
+              "kind": "console",
+              "build": { "command": "dotnet", "args": ["{{toolDll}}", "fixture-cli", {{buildArgs}}] },
+              "start": { "command": "dotnet", "args": ["{{toolDll}}", "fixture-cli"] }
+            }
+            """;
+        using var builds = ConsoleRepo(Config("\"greet\", \"build\""), """[ { "id": "greet", "args": ["greet", "Mug"] } ]""");
+        using var breaks = ConsoleRepo(Config("\"no-such-command\""), """[ { "id": "greet", "args": ["greet", "Mug"] } ]""");
+
+        var (builtExit, builtOutput) = await builds.Run("", "record");
+        var (brokenExit, brokenOutput) = await breaks.Run("", "record");
+
+        Assert.True(builtExit == 0, builtOutput);
+        // What the build printed is not part of the program's behaviour.
+        Assert.DoesNotContain("Hello, build!", builds.Read(".netanything/recording.json"));
+        Assert.Equal(1, brokenExit);
+        Assert.Contains("could not be built", brokenOutput);
+        Assert.Contains("usage: fixture-cli", brokenOutput);
+    }
+
+    private static TargetRepo RepoWith(string steps)
+    {
+        var repo = ConsoleRepo(requests: steps);
+        repo.Write("out/seed.txt", "seed\n");
+        repo.Write("out/old.txt", "old\n");
+        repo.Commit("files the program starts with");
+        return repo;
+    }
+
+    [Fact]
+    public async Task Files_that_were_there_before_are_put_back_and_their_changes_compared()
+    {
+        using var repo = RepoWith("""[ { "id": "edit", "args": ["edit-seed"] } ]""");
+        await repo.RecordAndCommit();
+        var recording = repo.Read(".netanything/recording.json");
+
+        var (exitCode, output) = await repo.Run("cli-binary", "gate");
+
+        Assert.Contains("file: out/seed.txt: edited", recording);
+        Assert.Contains("file: out/old.txt deleted", recording);
+        Assert.Contains("file: out/blob.bin sha256 ", recording);
+        Assert.Equal("seed\n", repo.Read("out/seed.txt"));
+        Assert.Equal("old\n", repo.Read("out/old.txt"));
+        Assert.False(File.Exists(Path.Combine(repo.Path, "out", "blob.bin")));
+        Assert.Equal(1, exitCode);
+        Assert.Contains("+file: out/blob.bin sha256 ", output);
+    }
+
+    [Fact]
+    public async Task A_link_the_program_makes_is_never_followed()
+    {
+        var outside = Directory.CreateTempSubdirectory("net-anything-outside-").FullName;
+        File.WriteAllText(Path.Combine(outside, "precious.txt"), "keep me");
+        using var repo = RepoWith($$"""[ { "id": "link", "args": ["link", "{{outside.Replace("\\", "/")}}"] } ]""");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.True(exitCode == 0, output);
+        Assert.Equal("keep me", File.ReadAllText(Path.Combine(outside, "precious.txt")));
+        Assert.DoesNotContain("precious", repo.Read(".netanything/recording.json"));
+        Directory.Delete(outside, recursive: true);
+    }
+
     [Theory]
+    [InlineData("validate", "cli-validate", "+exit-code: 1")]
+    [InlineData("expires", "cli-expiry", "+stdout: the token expires in 3600 s")]
+    [InlineData("crash-after-output", "cli-warning", "+stderr: warning: disk almost full")]
+    public async Task What_a_rule_or_a_crash_must_not_hide_is_still_compared(string command, string variant, string expectedLine)
+    {
+        using var repo = ConsoleRepo(requests: $$"""[ { "id": "step", "args": ["{{command}}"] } ]""");
+        await repo.RecordAndCommit();
+
+        var (exitCode, output) = await repo.Run(variant, "gate");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains(expectedLine, output);
+    }
+
+    [Fact]
+    public async Task A_duration_printed_as_data_is_kept()
+    {
+        using var repo = ConsoleRepo(requests: """[ { "id": "timeout", "args": ["timeout"] } ]""");
+        await repo.RecordAndCommit();
+
+        Assert.Contains("stdout: configured timeout 00:30:00", repo.Read(".netanything/recording.json"));
+    }
+
+    [Fact]
+    public async Task Input_the_program_never_reads_does_not_hang_the_run()
+    {
+        var input = new string('x', 500_000);
+        using var repo = ConsoleRepo(requests: $$"""[ { "id": "greet", "args": ["greet", "Mug"], "stdin": "{{input}}" } ]""");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.True(exitCode == 0, output);
+    }
+
+    [Theory]
+    [InlineData("""{ "kind": "console", "start": { "command": "dotnet" }, "files": [".GIT/objects"] }""", """[ { "id": "a", "args": ["x"] } ]""", "files")]
+    [InlineData("""{ "kind": "console", "start": { "command": "dotnet" }, "files": ["out/.git"] }""", """[ { "id": "a", "args": ["x"] } ]""", "files")]
+    [InlineData("""{ "kind": "console", "start": { "command": "dotnet" }, "files": ["GIT~1"] }""", """[ { "id": "a", "args": ["x"] } ]""", "files")]
     [InlineData("""{ "kind": "console", "start": { "command": "dotnet" } }""", """[ { "id": "a", "method": "GET", "path": "/" } ]""", "method")]
+    [InlineData("""{ "start": { "command": "dotnet" }, "baseUrl": "http://127.0.0.1:5106", "build": { "command": "dotnet" } }""", """[ { "id": "a", "method": "GET", "path": "/" } ]""", "build")]
     [InlineData("""{ "start": { "command": "dotnet" }, "baseUrl": "http://127.0.0.1:5106" }""", """[ { "id": "a", "args": ["x"] } ]""", "args")]
     [InlineData("""{ "kind": "desktop", "start": { "command": "dotnet" } }""", """[ { "id": "a", "args": ["x"] } ]""", "kind")]
     [InlineData("""{ "kind": "console", "start": { "command": "dotnet" }, "files": ["../elsewhere"] }""", """[ { "id": "a", "args": ["x"] } ]""", "files")]
