@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Test
+        run: dotnet test tests/NetAnything.Tests --logger "console;verbosity=normal"
+
+      - name: Self-test of the packed tool
+        shell: pwsh
+        run: |
+          dotnet pack src/NetAnything -c Release -o "$env:RUNNER_TEMP/pkg"
+          dotnet tool install --global net-anything --add-source "$env:RUNNER_TEMP/pkg"
+          & "$HOME/.dotnet/tools/net-anything" selftest
