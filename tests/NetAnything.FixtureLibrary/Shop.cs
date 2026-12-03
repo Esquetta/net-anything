@@ -57,6 +57,20 @@ public static class Text
 
     public static string ReadInput() => Console.ReadLine() ?? "<end of input>";
 
+    public static string Pick(Size size = Size.Large) => size.ToString();
+
+    public static string Where(Point point) => $"{point.X},{point.Y}";
+
+    // A long sequence whose item 1100 cannot be written as JSON.
+    public static IEnumerable<object> Mixed() => Enumerable.Range(0, 1200).Select(item => item == 1100 ? typeof(Cart) : (object)item);
+
+    public static void Partial()
+    {
+        using var stdout = Console.OpenStandardOutput();
+        stdout.Write(System.Text.Encoding.UTF8.GetBytes("no line end"));
+        stdout.Flush();
+    }
+
     public static async Task<int> CountWordsAsync(string text)
     {
         await Task.Delay(10);

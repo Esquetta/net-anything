@@ -131,6 +131,40 @@ public class LibraryTests
         Assert.Contains("fragile: the result could not be written as JSON (InvalidOperationException", output);
     }
 
+    [Theory]
+    [InlineData("""{ "id": "s", "call": "Shop.Lib.Text.Upper", "args": ["x"], "culture": "en-XX" }""", "no culture 'en-XX'")]
+    [InlineData("""{ "id": "s", "call": "Shop.Lib.Text.Where", "args": [{ "X": 1, "Z": 2 }] }""", "no overload takes these arguments")]
+    [InlineData("""{ "id": "s", "call": "Shop.Lib.Text.Mixed" }""", "item 1101 of the result could not be written as JSON")]
+    public async Task A_call_that_cannot_be_made_or_written_fails_the_step(string step, string named)
+    {
+        using var repo = LibraryRepo(steps: $"[ {step} ]");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains(named, output);
+    }
+
+    [Fact]
+    public async Task An_enum_default_and_output_without_a_line_end_are_handled()
+    {
+        using var repo = LibraryRepo(steps: """
+            [
+              { "id": "pick", "call": "Shop.Lib.Text.Pick" },
+              { "id": "partial", "call": "Shop.Lib.Text.Partial" },
+              { "id": "after", "call": "Shop.Lib.Text.Slug", "args": ["a b"] }
+            ]
+            """);
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.True(exitCode == 0, output);
+        var recording = repo.Read(".netanything/recording.json");
+        Assert.Contains("result: \\\"Large\\\"", recording);
+        Assert.Contains("stdout: no line end", recording);
+        Assert.Contains("result: \\\"a-b\\\"", recording);
+    }
+
     [Fact]
     public async Task A_call_that_never_returns_fails_after_its_time_limit()
     {

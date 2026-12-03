@@ -311,9 +311,21 @@ public static partial class AppRun
                 return null;
             }
 
-            if (line is null || line.StartsWith(mark, StringComparison.Ordinal))
+            if (line is null)
             {
-                return line?[mark.Length..];
+                return null;
+            }
+
+            // A write without a line end runs into the protocol line that follows it.
+            var at = line.IndexOf(mark, StringComparison.Ordinal);
+            if (at >= 0)
+            {
+                if (at > 0)
+                {
+                    written?.Add(line[..at]);
+                }
+
+                return line[(at + mark.Length)..];
             }
 
             written?.Add(line);

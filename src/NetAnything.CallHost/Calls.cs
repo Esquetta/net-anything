@@ -59,7 +59,8 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
             CultureInfo culture;
             try
             {
-                culture = step.Culture is null ? CultureInfo.InvariantCulture : CultureInfo.GetCultureInfo(step.Culture);
+                // Only cultures the system knows: a misspelt name would otherwise be accepted as a made-up culture.
+                culture = step.Culture is null ? CultureInfo.InvariantCulture : CultureInfo.GetCultureInfo(step.Culture, predefinedOnly: true);
             }
             catch (CultureNotFoundException)
             {
@@ -85,15 +86,17 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
                     sequence = Sequence.Read(items);
                 }
             }
-            catch (Exception thrown)
+            catch (Exception thrown) when (thrown is not CallException)
             {
+                // A call that failed because a dependency was missing fails the same way after any change.
                 RequireLoadable();
                 lines.Add($"exception-type: {Unwrap(thrown).GetType().Name}");
                 lines.AddRange(Printed());
                 return new CallReply(step.Id, [.. lines]);
             }
 
-            RequireLoadable();
+            // A load the library tried and handled itself is its own business.
+            library.TakeUnresolved();
             if (member is ConstructorInfo)
             {
                 lines.Add($"created: {member.DeclaringType!.FullName}");
@@ -235,7 +238,18 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
                 }
 
                 sequence._more++;
-                sequence._hash.AppendData(JsonSerializer.SerializeToUtf8Bytes(item, item?.GetType() ?? typeof(object), CompactJson));
+                byte[] json;
+                try
+                {
+                    json = JsonSerializer.SerializeToUtf8Bytes(item, item?.GetType() ?? typeof(object), CompactJson);
+                }
+                catch (Exception error)
+                {
+                    // Not the call's exception: the value cannot be written, and a placeholder would hide changes.
+                    throw new CallException($"item {sequence.Items.Count + sequence._more} of the result could not be written as JSON ({error.GetType().Name}: {error.Message}).");
+                }
+
+                sequence._hash.AppendData(json);
                 sequence._hash.AppendData("\n"u8);
             }
 
@@ -349,8 +363,10 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
             var type = parameter.ParameterType.IsByRef ? parameter.ParameterType.GetElementType()! : parameter.ParameterType;
             if (index >= args.Length)
             {
-                // Left out: the parameter's own default, as the compiler would pass it.
-                converted[index] = parameter.DefaultValue is DBNull ? null : parameter.DefaultValue;
+                // Left out: the parameter's own default, as the compiler would pass it. An enum's default is stored as its number.
+                var value = parameter.DefaultValue is DBNull ? null : parameter.DefaultValue;
+                var underlying = Nullable.GetUnderlyingType(type) ?? type;
+                converted[index] = value is not null && underlying.IsEnum ? Enum.ToObject(underlying, value) : value;
                 continue;
             }
 

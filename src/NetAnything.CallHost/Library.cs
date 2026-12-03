@@ -31,7 +31,7 @@ internal sealed class Library : AssemblyLoadContext
         Resolving += (_, name) =>
         {
             // Looking for a satellite assembly that does not exist is how resources fall back to the neutral culture.
-            if (name.Name?.EndsWith(".resources", StringComparison.OrdinalIgnoreCase) == true)
+            if (name.Name?.EndsWith(".resources", StringComparison.OrdinalIgnoreCase) == true && !string.IsNullOrEmpty(name.CultureName))
             {
                 return null;
             }
