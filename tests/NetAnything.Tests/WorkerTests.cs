@@ -25,10 +25,11 @@ public class WorkerTests
               {{settings ?? "\"compareLog\": \"^warn:\""}}
             }
             """);
+        // Each step waits for the worker's own line: a quiet period alone is too short on a slow build server.
         repo.Write(".netanything/requests.json", steps ?? $$"""
             [
-              {{Drop("drop-mug", "mug")}},
-              {{Drop("drop-bad", "bad")}},
+              {{Drop("drop-mug", "mug", ", \"waitForLog\": \"Processed mug\"")}},
+              {{Drop("drop-bad", "bad", ", \"waitForLog\": \"Processed bad\"")}},
               {{Drop("drop-lamp", "lamp", ", \"waitForLog\": \"Processed lamp\"")}}
             ]
             """);
@@ -90,6 +91,18 @@ public class WorkerTests
 
         Assert.Equal(1, exitCode);
         Assert.Contains("did not log 'Never logged'", output);
+    }
+
+    [Fact]
+    public async Task A_step_without_a_log_line_to_wait_for_is_done_when_nothing_changes_for_a_while()
+    {
+        using var repo = WorkerRepo("\"compareLog\": \"^warn:\", \"quietMilliseconds\": 4000", $$"""[ {{Drop("drop-mug", "mug")}} ]""");
+        await repo.RecordAndCommit();
+
+        var (exitCode, output) = await repo.Run("", "gate");
+
+        Assert.True(exitCode == 0, output);
+        Assert.Contains("file: outbox/mug.done: processed mug", repo.Read(".netanything/recording.json"));
     }
 
     [Fact]

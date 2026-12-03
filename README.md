@@ -4,7 +4,7 @@ Record how an app behaves, let your coding agent upgrade it, and gate on identic
 
 Upgrade tooling stops at "it builds and the tests pass". `net-anything` records what the running app answered before the upgrade and refuses the upgrade until it answers the same way afterwards. It is a tool your agent drives; it never calls a model itself.
 
-Status: early, not yet on NuGet. It covers the HTTP responses of an app, or the runs of a console program, with what each step leaves in its database or files and the calls it makes to other HTTP services. It has been tried on an ASP.NET Core upgrade from .NET 8 to .NET 10, on one ASP.NET MVC 5 app ported to ASP.NET Core, and on a Web Forms app and a WCF service gated against themselves. See [docs/STATUS.md](https://github.com/Esquetta/net-anything/blob/main/docs/STATUS.md) for what is verified and what is not.
+Status: early, not yet on NuGet. It covers the HTTP responses of an app, the runs of a console program, or what a worker service does after each trigger, with what each step leaves in its database or files and the calls it makes to other HTTP services. It has been tried on an ASP.NET Core upgrade from .NET 8 to .NET 10, on one ASP.NET MVC 5 app ported to ASP.NET Core, and on a Web Forms app and a WCF service gated against themselves. See [docs/STATUS.md](https://github.com/Esquetta/net-anything/blob/main/docs/STATUS.md) for what is verified and what is not.
 
 `record` and `gate` start your app and send it real requests. Run them on a copy, against a test database.
 
@@ -140,6 +140,39 @@ For a program you run from the command line, each step is one run of it:
 - Links (symbolic links, junctions) in those folders are never followed, and a link the program makes is removed as a link. If the tool is interrupted, it puts the folders back before it exits.
 - A step that runs longer than `stepTimeoutSeconds` fails.
 - If the program prints in a different order from run to run (work done in parallel), `record` says so; give each step a smaller input.
+
+### Worker services
+
+A worker (a `BackgroundService` behind the Generic Host) is started once and runs through all steps. Each step sets it going; what it then changes is the step's behaviour:
+
+```json
+{
+  "kind": "worker",
+  "build": { "command": "dotnet", "args": ["build", "src/Worker", "-v", "q", "-nologo"] },
+  "start": { "command": "dotnet", "args": ["run", "--project", "src/Worker", "--no-build", "--no-launch-profile"],
+             "environment": { "Inbox": "../../trial/inbox" } },
+  "readyLog": "Application started.",
+  "files": ["trial/"],
+  "databases": [ { "name": "orders", "provider": "sqlserver", "connectionStringVariable": "ORDERS_DB" } ],
+  "quietMilliseconds": 2000,
+  "stepTimeoutSeconds": 60,
+  "compareLog": "^(warn|fail):"
+}
+```
+
+```json
+[
+  { "id": "drop-order", "run": { "command": "cmd", "args": ["/c", "copy", "/Y", "samples\\order.csv", "trial\\inbox\\order.csv"] } },
+  { "id": "publish", "run": { "command": "pwsh", "args": ["scripts/publish-test-message.ps1"] }, "waitForLog": "Handled order 42" }
+]
+```
+
+- The worker is ready when a log line contains `readyLog` (default `Application started.`; a worker that filters Microsoft's log lines needs one of its own).
+- A step runs a command (`run`) that sets the worker going: a file dropped into a folder it watches, a row inserted, a message published by your own script. A worker that serves HTTP can be sent requests as well (`baseUrl`). A command that exits with an error fails the step. Its output is not compared.
+- After a step, the worker is done when nothing it is watched for changes during `quietMilliseconds`: the `databases`, the folders in `files` and the calls to `standIns`. Or the step names a log line to wait for (`waitForLog`). A worker that polls more slowly than `quietMilliseconds` needs a longer one or `waitForLog`.
+- Compared per step: what changed in the databases, the files and the outgoing calls, and log lines matching `compareLog` (a line with its indented continuation is one entry). At the end the worker is asked to stop (Ctrl+C on Windows, SIGTERM elsewhere); what it does then is the step `(end)`.
+- A config that watches nothing, or a recording in which no step changed anything watched, is refused: such a gate would pass anything.
+- Work a timer starts on its own lands in whatever step it happens during, and two runs then differ. Switch such timers off, or make them long, in the environment you record in.
 
 ### When the changed app starts differently
 

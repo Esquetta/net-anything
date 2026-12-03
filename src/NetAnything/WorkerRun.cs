@@ -296,7 +296,7 @@ public static partial class AppRun
                 var pattern = Workspace.LogPattern(waitForLog);
                 while (DateTime.UtcNow < deadline && !process.HasExited)
                 {
-                    if (log.Since(_logMark).Any(entry => pattern.IsMatch(entry)))
+                    if (log.Since(_logMark).Any(entry => Matches(pattern, entry)))
                     {
                         return true;
                     }
@@ -331,7 +331,7 @@ public static partial class AppRun
         private string Fingerprint() =>
             string.Join('\u0001', DatabaseFingerprint(), files.Fingerprint(),
                 standIns.Any ? standIns.PendingCalls.ToString(System.Globalization.CultureInfo.InvariantCulture) : "",
-                _compareLog is null ? "" : log.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                _compareLog is null ? "" : log.Version.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
         // A database the worker has not created yet is a state like any other while waiting; if it stays that way,
         // reading it for the step reports the problem.
@@ -363,8 +363,20 @@ public static partial class AppRun
             {
                 Files = files.TakeChanges(),
                 Outgoing = standIns.Any ? standIns.TakeCalls() : null,
-                Log = _compareLog is null ? null : [.. entries.Where(entry => _compareLog.IsMatch(entry))],
+                Log = _compareLog is null ? null : [.. entries.Where(entry => Matches(_compareLog, entry))],
             };
+        }
+
+        private static bool Matches(Regex pattern, string entry)
+        {
+            try
+            {
+                return pattern.IsMatch(entry);
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                throw new ToolException($"The log pattern '{pattern}' took too long on a line of the worker's log. Make it simpler.");
+            }
         }
     }
 
@@ -388,10 +400,14 @@ public static partial class AppRun
             }
         }
 
+        /// <summary>Grows with every line, continuation lines included, so that a worker still logging is not taken as done.</summary>
+        public int Version { get; private set; }
+
         public void Add(string line)
         {
             lock (_gate)
             {
+                Version++;
                 if (line.Length > 0 && char.IsWhiteSpace(line[0]) && _entries.Count > 0)
                 {
                     _entries[^1] += " | " + line.Trim();
