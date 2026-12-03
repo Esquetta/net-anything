@@ -95,8 +95,9 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
                 return new CallReply(step.Id, [.. lines]);
             }
 
-            // A load the library tried and handled itself is its own business.
-            library.TakeUnresolved();
+            // A load the library tried and handled itself does not fail the call, but it is said: the library may have
+            // fallen back to something else, the same way before and after a change, and a reader of the recording should know.
+            lines.AddRange(library.TakeUnresolved().Select(name => $"missing-dependency: {name}"));
             if (member is ConstructorInfo)
             {
                 lines.Add($"created: {member.DeclaringType!.FullName}");
@@ -129,6 +130,8 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
         }
         catch (CallException problem)
         {
+            // Whatever this step failed to load is not the next step's doing.
+            library.TakeUnresolved();
             return new CallReply(step.Id, [], problem.Message);
         }
     }

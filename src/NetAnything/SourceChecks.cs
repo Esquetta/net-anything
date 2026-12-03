@@ -118,7 +118,7 @@ public static partial class SourceChecks
     // Recorded body lines, cut at scrub placeholders so that the stable parts of a noisy line still match.
     private static List<(string StepId, string Text)> RecordedAnswers(Workspace workspace)
     {
-        string[] notBody = ["status: ", "exit-code: ", "created: ", "set-cookie: ", "database: ", "outgoing: ", "exception-type: ", "body: <INCOMPARABLE", "output: <INCOMPARABLE", "body-sha256: ",
+        string[] notBody = ["status: ", "exit-code: ", "created: ", "missing-dependency: ", "set-cookie: ", "database: ", "outgoing: ", "exception-type: ", "body: <INCOMPARABLE", "output: <INCOMPARABLE", "body-sha256: ",
             .. (workspace.Config.Headers ?? AppRun.DefaultHeaders).Select(header => header.ToLowerInvariant() + ": ")];
         return
         [
