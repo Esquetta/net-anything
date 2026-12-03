@@ -57,7 +57,7 @@ Last updated: 2026-11-30.
 
 ## Tested
 
-230 automated tests. They run on every push to `main` on GitHub Actions (`windows-latest` and `ubuntu-latest`), followed by `selftest` of the packed and installed tool; first green on both on 2026-12-03. Locally on Windows 11, .NET SDK 10.0.404.
+231 automated tests. They run on every push to `main` on GitHub Actions (`windows-latest` and `ubuntu-latest`), followed by `selftest` of the packed and installed tool; first green on both on 2026-12-03. Locally on Windows 11, .NET SDK 10.0.404.
 
 - Comparison of status, headers, cookies and body; scrub rules; server errors compared by exception type, or by body when no type is found.
 - Rule proposals for anti-forgery tokens, data-protected cookies, JWTs, GUIDs and clock values, including two runs that fall in the same second. A proposed rule applies only to the steps where the noise was seen. A clock rule keeps the time zone suffix comparable, except the recording machine's own offset right after a scrubbed time, which matches the gating machine's offset (also negative, without a colon or a space); an offset elsewhere, or another offset, is compared; on a machine in UTC no offset is scrubbed.
@@ -126,7 +126,7 @@ Last updated: 2026-11-30.
   - Files are read whole into memory, after every step; very large output folders are slow.
   - Libraries and desktop apps are not supported.
 - **Worker services have passed on one worker, once** (see Verified). Not done or not known:
-  - "Done" is a quiet period. A worker that polls more slowly than `quietMilliseconds` looks done with nothing changed; its work then lands in a later step, which fails the gate but names the wrong step. `waitForLog` avoids that.
+  - "Done" is a quiet period. A worker that polls more slowly than `quietMilliseconds` looks done with nothing changed; its work then lands in a later step, which fails the gate but names the wrong step. `waitForLog` avoids that. This happened in the tool's own tests on a GitHub Actions Windows runner with a one-second quiet period; they now wait for the worker's log line.
   - Work started by a timer cannot be controlled; it has to be switched off for recording.
   - Queues and brokers are reached only through the user's own trigger commands; there is no stand-in for a broker.
   - The stop on Windows sends Ctrl+C through a helper process attached to the worker's console; a worker run as a Windows service, or one that ignores Ctrl+C, is killed after `stepTimeoutSeconds` and `(end)` fails.
