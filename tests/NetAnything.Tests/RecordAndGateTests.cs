@@ -381,6 +381,21 @@ public class RecordAndGateTests
     }
 
     [Fact]
+    public async Task A_page_that_names_another_machine_still_fails_the_gate()
+    {
+        using var repo = new TargetRepo();
+        repo.Write(".netanything/requests.json", """[ { "id": "host", "method": "GET", "path": "/host" } ]""");
+        repo.Commit("a page that names the machine");
+        await repo.RecordAndCommit();
+        var output = new StringWriter();
+
+        var exitCode = await Cli.RunAsync(["gate"], output, repo.Path, new Dictionary<string, string> { ["NETANYTHING_FIXTURE_HOST"] = "some-other-box" });
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("+Served by some-other-box.", output.ToString());
+    }
+
+    [Fact]
     public async Task Record_refuses_a_request_that_has_both_a_form_and_a_body()
     {
         using var repo = new TargetRepo();

@@ -162,8 +162,9 @@ public static class FixtureApp
         });
 
         // Says back what it was sent, for requests that carry a body and headers of their own.
-        // A footer like many apps render: the name of the machine that served the page.
-        app.MapGet("/host", () => Results.Text($"Served by {Environment.MachineName}."));
+        // A footer like many apps render: the name of the machine that served the page. NETANYTHING_FIXTURE_HOST
+        // makes it print another name, to show that only the gating machine's own name is scrubbed.
+        app.MapGet("/host", () => Results.Text($"Served by {Environment.GetEnvironmentVariable("NETANYTHING_FIXTURE_HOST") ?? Environment.MachineName}."));
 
         app.MapPost("/echo", async (HttpContext context) =>
         {
