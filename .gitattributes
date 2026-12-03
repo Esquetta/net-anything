@@ -1,0 +1,2 @@
+# Tests build files from raw string literals and edit them by exact text; the same line endings on every OS keep those edits real.
+*.cs text eol=lf

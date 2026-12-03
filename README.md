@@ -43,9 +43,11 @@ When a run cannot finish because the app does not start, exits, or cannot open i
 
 ## Setup
 
-Requires the .NET 10 SDK and git.
+Requires the .NET 10 SDK and git, and whatever your app itself needs to run: for an upgrade from .NET 8, the .NET 8 SDK or runtime too, because `record` runs the original code. Until it is on NuGet, install it from source:
 
 ```text
+git clone https://github.com/Esquetta/net-anything
+cd net-anything
 dotnet pack src/NetAnything -o ./artifacts
 dotnet tool install --global --add-source ./artifacts net-anything
 net-anything selftest

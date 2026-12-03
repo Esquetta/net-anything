@@ -270,10 +270,19 @@ public class ComparisonTests
     [Fact]
     public void A_clock_value_is_scrubbed_even_when_both_runs_fell_in_the_same_second()
     {
-        var now = DateTimeOffset.Now.ToString("M/d/yyyy h:mm:ss tt zzz", System.Globalization.CultureInfo.InvariantCulture);
-        Response[] run = [Html("order", 200, $"<p>Placed {now}</p>")];
-
-        var proposal = Behaviour.ProposeRules(run, run, []);
+        RuleProposal proposal;
+        try
+        {
+            // A machine outside UTC, whatever the machine running the test is set to.
+            Behaviour.LocalOffsetOverride.Value = TimeSpan.FromHours(3);
+            var now = DateTimeOffset.Now.ToOffset(TimeSpan.FromHours(3)).ToString("M/d/yyyy h:mm:ss tt zzz", System.Globalization.CultureInfo.InvariantCulture);
+            Response[] run = [Html("order", 200, $"<p>Placed {now}</p>")];
+            proposal = Behaviour.ProposeRules(run, run, []);
+        }
+        finally
+        {
+            Behaviour.LocalOffsetOverride.Value = null;
+        }
 
         // The clock, and the machine's offset written after it.
         Assert.Equal(["<DATETIME-12H>", "${1}${2}<LOCAL-OFFSET>"], proposal.Rules.Select(rule => rule.Replace));
