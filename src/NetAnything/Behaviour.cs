@@ -227,7 +227,7 @@ public static partial class Behaviour
 
     private static string LocalOffset()
     {
-        var offset = LocalOffsetOverride.Value ?? TimeZoneInfo.Local.GetUtcOffset(DateTime.Now);
+        var offset = LocalOffsetValue;
         var sign = offset < TimeSpan.Zero ? "-" : "+";
         return $@"(?:\{sign}{offset:hh\:mm}|\{sign}{offset:hhmm})";
     }
@@ -236,9 +236,15 @@ public static partial class Behaviour
         .Replace(MachineNameToken, MachineName.Length >= 3 ? Regex.Escape(MachineName) : "(?!)", StringComparison.Ordinal)
         .Replace(LocalOffsetToken, LocalOffset(), StringComparison.Ordinal);
 
+    /// <summary>The offset the token stands for on this machine.</summary>
+    public static TimeSpan LocalOffsetValue => LocalOffsetOverride.Value ?? TimeZoneInfo.Local.GetUtcOffset(DateTime.Now);
+
     // A local time written with the machine's own UTC offset after it, as the clock rules see it before scrubbing.
+    // Never on a machine in UTC: there "+00:00" is just as likely an app writing UTC on purpose, and scrubbing it
+    // would let a change from UTC to local time pass on a machine elsewhere.
     private static bool ShowsLocalOffset(ScrubRule rule, Response response) =>
-        Texts(rule, response).Any(text => Regex.IsMatch(text, @"\d{2}:\d{2}(?:\.\d+)?(?: [AP]M)? ?" + LocalOffset()));
+        LocalOffsetValue != TimeSpan.Zero
+        && Texts(rule, response).Any(text => Regex.IsMatch(text, @"\d{2}:\d{2}(?:\.\d+)?(?: [AP]M)? ?" + LocalOffset()));
 
     // A rule without steps applies everywhere, except an incomparable rule: that one must name its steps.
     private static bool AppliesTo(ScrubRule rule, Response response) =>

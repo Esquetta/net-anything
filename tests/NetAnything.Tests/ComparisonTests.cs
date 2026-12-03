@@ -115,17 +115,25 @@ public class ComparisonTests
     public void A_local_time_matches_on_a_machine_in_another_time_zone()
     {
         static Response Page(string time) => Html("order", 200, $"<p>Placed {time}</p><p>Since 2020-01-01T00:00:00+03:00</p>");
-        Behaviour.LocalOffsetOverride.Value = TimeSpan.FromHours(3);
-        var rules = Behaviour.ProposeRules([Page("11/30/2026 8:16:22 PM +03:00")], [Page("11/30/2026 8:16:29 PM +03:00")], []).Rules.ToArray();
-        var recorded = Behaviour.View(Page("11/30/2026 8:16:22 PM +03:00"), rules);
-        // The same machine: an app that starts writing UTC instead of local time is still seen.
-        var switchedToUtc = Behaviour.View(Page("11/30/2026 5:16:22 PM +00:00"), rules);
+        ScrubRule[] rules;
+        StepView recorded, switchedToUtc, gated, otherOffset;
+        try
+        {
+            Behaviour.LocalOffsetOverride.Value = TimeSpan.FromHours(3);
+            rules = Behaviour.ProposeRules([Page("11/30/2026 8:16:22 PM +03:00")], [Page("11/30/2026 8:16:29 PM +03:00")], []).Rules.ToArray();
+            recorded = Behaviour.View(Page("11/30/2026 8:16:22 PM +03:00"), rules);
+            // The same machine: an app that starts writing UTC instead of local time is still seen.
+            switchedToUtc = Behaviour.View(Page("11/30/2026 5:16:22 PM +00:00"), rules);
 
-        // A build server that runs in UTC.
-        Behaviour.LocalOffsetOverride.Value = TimeSpan.Zero;
-        var gated = Behaviour.View(Page("12/3/2026 7:00:00 AM +00:00"), rules);
-        var otherOffset = Behaviour.View(Page("12/3/2026 7:00:00 AM +05:00"), rules);
-        Behaviour.LocalOffsetOverride.Value = null;
+            // A build server that runs in UTC.
+            Behaviour.LocalOffsetOverride.Value = TimeSpan.Zero;
+            gated = Behaviour.View(Page("12/3/2026 7:00:00 AM +00:00"), rules);
+            otherOffset = Behaviour.View(Page("12/3/2026 7:00:00 AM +05:00"), rules);
+        }
+        finally
+        {
+            Behaviour.LocalOffsetOverride.Value = null;
+        }
 
         Assert.Equal(recorded.Lines, gated.Lines);
         Assert.NotEqual(recorded.Lines, switchedToUtc.Lines);
@@ -133,6 +141,49 @@ public class ComparisonTests
         // An offset that is not next to the clock stays as it was: it is data, not the machine's time zone.
         Assert.Contains("2020-01-01T00:00:00+03:00", string.Join("\n", recorded.Lines));
         Assert.DoesNotContain(rules, rule => rule.Pattern.Contains("03:00", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_recording_made_in_UTC_keeps_the_offset_compared()
+    {
+        // On a machine in UTC an app writing UTC on purpose looks the same as one writing local time. Scrubbing the
+        // offset there would let a change from UtcNow to Now pass on a machine elsewhere.
+        static Response Page(string time) => Html("order", 200, $"<p>Placed {time}</p>");
+        try
+        {
+            Behaviour.LocalOffsetOverride.Value = TimeSpan.Zero;
+            var rules = Behaviour.ProposeRules([Page("2026-12-03T07:00:00+00:00")], [Page("2026-12-03T07:00:09+00:00")], []).Rules.ToArray();
+            var recorded = Behaviour.View(Page("2026-12-03T07:00:00+00:00"), rules);
+
+            Behaviour.LocalOffsetOverride.Value = TimeSpan.FromHours(3);
+            var changedToLocal = Behaviour.View(Page("2026-12-03T10:00:00+03:00"), rules);
+
+            Assert.DoesNotContain(rules, rule => rule.Pattern.Contains(Behaviour.LocalOffsetToken, StringComparison.Ordinal));
+            Assert.NotEqual(recorded.Lines, changedToLocal.Lines);
+        }
+        finally
+        {
+            Behaviour.LocalOffsetOverride.Value = null;
+        }
+    }
+
+    [Theory]
+    [InlineData("12/3/2026 2:00:00 AM -05:00", "12/3/2026 2:00:09 AM -05:00")]
+    [InlineData("2026-12-03T02:00:00-0500", "2026-12-03T02:00:09-0500")]
+    public void A_negative_offset_without_a_space_or_a_colon_is_the_machine_offset_too(string first, string second)
+    {
+        static Response Page(string time) => Html("order", 200, $"<p>Placed {time}</p>");
+        try
+        {
+            Behaviour.LocalOffsetOverride.Value = TimeSpan.FromHours(-5);
+            var rules = Behaviour.ProposeRules([Page(first)], [Page(second)], []).Rules.ToArray();
+
+            Assert.Contains("<LOCAL-OFFSET>", string.Join("\n", Behaviour.View(Page(first), rules).Lines));
+        }
+        finally
+        {
+            Behaviour.LocalOffsetOverride.Value = null;
+        }
     }
 
     [Fact]

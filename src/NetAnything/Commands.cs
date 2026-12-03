@@ -71,6 +71,13 @@ public static partial class Commands
                 // A machine named like an ordinary word would hide that word too; only a human reading the pages can tell.
                 output.WriteLine($"    It replaces '{Behaviour.MachineName}' in {string.Join(", ", rule.Steps ?? [])}. If that is also an ordinary word on those pages, the rule hides it there too: check the recording before committing.");
             }
+
+            if (rule.Pattern.Contains(Behaviour.LocalOffsetToken, StringComparison.Ordinal))
+            {
+                // An app that writes a fixed time zone which happens to be this machine's looks the same as one that writes local time.
+                var offset = Behaviour.LocalOffsetValue;
+                output.WriteLine($"    It treats {(offset < TimeSpan.Zero ? "-" : "+")}{offset:hh\\:mm} after a time as this machine's time zone in {string.Join(", ", rule.Steps ?? [])}. If the app writes a fixed time zone there, remove the rule from {Workspace.FolderName}/scrub.json and record again: otherwise a change to local time passes on a machine in another zone.");
+            }
         }
 
         WriteIncomparable(output, rules, compare);

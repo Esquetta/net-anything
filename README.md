@@ -11,7 +11,7 @@ Status: early, not yet on NuGet. It covers the HTTP responses of an app, what ea
 ## How it works
 
 1. Describe how to start the app and which requests to send, in `.netanything/`.
-2. `net-anything record` on the original code. It starts the app twice, replays the requests, and explains the differences between the two runs (tokens, GUIDs, clocks, and the machine's name, which two runs on one machine cannot show) with scrub rules that each carry a reason. If two runs of the unchanged app still differ, nothing is recorded.
+2. `net-anything record` on the original code. It starts the app twice, replays the requests, and explains the differences between the two runs (tokens, GUIDs, clocks, and the machine's name and time zone, which two runs on one machine cannot show) with scrub rules that each carry a reason. If two runs of the unchanged app still differ, nothing is recorded.
 3. Commit `.netanything/` by itself, on the base branch.
 4. Upgrade the app on a branch. That branch must not touch `.netanything/`.
 5. `net-anything gate`. Exit code 0 only if every recorded step still gets the same status, headers, cookies and body. Otherwise you get the differing lines per step.
