@@ -14,12 +14,13 @@ public static partial class AppRun
 
     private static async Task<RunResult> RunDesktopAsync(Workspace workspace, Config config, IReadOnlyDictionary<string, string>? appEnvironment, IReadOnlyList<Exchange>? storedAnswers)
     {
+        // The steps are checked first, so that a mistake in them is reported on any machine.
+        var requests = workspace.Requests;
         if (!OperatingSystem.IsWindows())
         {
             throw new ToolException("A desktop app is driven through Windows UI Automation; record and gate it on Windows.");
         }
 
-        var requests = workspace.Requests;
         await BuildAsync(workspace, config, appEnvironment);
         var databases = new Databases(config, appEnvironment, workspace.RepoDirectory);
         await ResetDatabasesAsync(config, databases, workspace.RepoDirectory, appEnvironment);
@@ -33,16 +34,16 @@ public static partial class AppRun
         {
             var mark = $"<net-anything {Guid.NewGuid():N}> ";
             // The UI host starts first: it notes which window is in front before the app takes it, to give it back.
-            ui = StartUiHost(mark);
+            ui = StartUiHost(mark, printed);
             var driver = new UiDriver(ui, mark, config);
             await driver.ExpectAsync(null, TimeSpan.FromSeconds(30), "The UI host did not start");
             lock (RestoreGate)
             {
                 ThrowIfStopping();
                 // Started through the UI host, its windows show without taking the front from the window being used.
+                // A relative command is found from its working directory, as from a shell there.
                 var command = config.Start!;
-                var program = Path.IsPathRooted(command.Command) || command.Command.IndexOfAny(['/', '\\']) < 0 ? command.Command : Path.GetFullPath(command.Command);
-                app = Start(command with { Command = "dotnet", Args = [UiHostPath(), "launch", program, .. command.Args ?? []] },
+                app = Start(command with { Command = "dotnet", Args = [UiHostPath(), "launch", command.Command, .. command.Args ?? []] },
                     config, workspace.RepoDirectory, appEnvironment, standIns.Expand, printed);
                 _running = app;
             }
@@ -123,24 +124,25 @@ public static partial class AppRun
             lock (RestoreGate)
             {
                 _running = null;
-                try
+                foreach (var process in new[] { app, ui }.OfType<Process>())
                 {
-                    foreach (var process in new[] { app, ui }.OfType<Process>().Where(process => !process.HasExited))
+                    try
                     {
-                        process.Kill(entireProcessTree: true);
-                        process.WaitForExit(5000);
+                        if (!process.HasExited)
+                        {
+                            process.Kill(entireProcessTree: true);
+                            process.WaitForExit(5000);
+                        }
+                    }
+                    catch (Exception error) when (error is InvalidOperationException or AggregateException or System.ComponentModel.Win32Exception)
+                    {
+                        // It could not be stopped; the other one is, and the folders are put back regardless.
                     }
                 }
-                catch (Exception error) when (error is InvalidOperationException or AggregateException or System.ComponentModel.Win32Exception)
+
+                if (Watched.TryRemove(files, out _))
                 {
-                    // Part of it could not be stopped; the folders are put back regardless.
-                }
-                finally
-                {
-                    if (Watched.TryRemove(files, out _))
-                    {
-                        files.Restore();
-                    }
+                    files.Restore();
                 }
             }
 
@@ -155,7 +157,7 @@ public static partial class AppRun
         return File.Exists(host) ? host : throw new ToolException("The UI host is missing from this installation of the tool.");
     }
 
-    private static Process StartUiHost(string mark)
+    private static Process StartUiHost(string mark, AppOutput printed)
     {
         var host = UiHostPath();
         var start = new ProcessStartInfo("dotnet")
@@ -171,7 +173,8 @@ public static partial class AppRun
         start.Environment["NETANYTHING_UIHOST_MARK"] = mark;
         start.Environment["DOTNET_NOLOGO"] = "1";
         var process = Process.Start(start) ?? throw new ToolException("The UI host did not start.");
-        process.ErrorDataReceived += (_, _) => { };
+        // What the host reports when it fails is shown with the app's last lines.
+        process.ErrorDataReceived += (_, line) => printed.Keep(line.Data);
         process.BeginErrorReadLine();
         return process;
     }

@@ -61,9 +61,9 @@ internal sealed class Driver : IDisposable
         {
             return new Reply(false, Error: problem.Message);
         }
-        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or TimeoutException or InvalidOperationException
-            or FlaUI.Core.Exceptions.ElementNotAvailableException or FlaUI.Core.Exceptions.PatternNotSupportedException)
+        catch (Exception error)
         {
+            // Whatever an app or UI Automation throws fails the request, not the host.
             return new Reply(false, Error: $"{error.GetType().Name}: {error.Message}");
         }
     }
@@ -84,11 +84,18 @@ internal sealed class Driver : IDisposable
         var deadline = DateTime.UtcNow.AddSeconds(request.TimeoutSeconds);
         while (DateTime.UtcNow < deadline)
         {
+            if (Exited(_root))
+            {
+                return new Reply(false, Error: "the app exited before showing a window");
+            }
+
             if (Windows().Any(window => title.IsMatch(Read(() => window.Name) ?? "")))
             {
                 MoveToScreen();
-                // What is typed on this machine goes to the window that was being used, not into the app.
-                if (_frontBefore != IntPtr.Zero)
+                // The app starts without taking the front; one that takes it anyway gives it back, so that what is
+                // typed on this machine goes to the window that was being used, not into the app.
+                GetWindowThreadProcessId(GetForegroundWindow(), out var front);
+                if (_frontBefore != IntPtr.Zero && ProcessTree.Of(_root).Contains((int)front))
                 {
                     ToFront(_frontBefore);
                 }
@@ -100,6 +107,19 @@ internal sealed class Driver : IDisposable
         }
 
         return new Reply(false, Error: $"no window{(request.Window is null ? "" : $" titled like '{request.Window}'")} appeared within {request.TimeoutSeconds} seconds");
+    }
+
+    private static bool Exited(int process)
+    {
+        try
+        {
+            using var running = System.Diagnostics.Process.GetProcessById(process);
+            return running.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return true;
+        }
     }
 
     // The app's top-level windows, in a stable order: by title, then by the order the desktop gives.
@@ -146,16 +166,22 @@ internal sealed class Driver : IDisposable
             line.Append(" #").Append(id);
         }
 
-        var name = Read(() => element.Properties.Name.ValueOrDefault);
+        var name = OneLine(Read(() => element.Properties.Name.ValueOrDefault));
         if (!string.IsNullOrEmpty(name))
         {
             line.Append(" \"").Append(name).Append('"');
         }
 
         var patterns = element.Patterns;
-        if (Read(() => patterns.Value.PatternOrDefault?.Value.ValueOrDefault) is { } value && value != name)
+        if (OneLine(Read(() => patterns.Value.PatternOrDefault?.Value.ValueOrDefault)) is { } value && value != name)
         {
             line.Append(" value=\"").Append(value).Append('"');
+        }
+        else if (type == ControlType.ComboBox
+            && Read(() => patterns.Selection.PatternOrDefault?.Selection.ValueOrDefault) is { Length: > 0 } chosen)
+        {
+            // A closed WPF combo box has no value of its own; what it shows is its selected item.
+            line.Append(" value=\"").Append(string.Join(", ", chosen.Select(item => OneLine(Read(() => item.Properties.Name.ValueOrDefault))))).Append('"');
         }
 
         if (Read(() => patterns.Toggle.PatternOrDefault?.ToggleState.ValueOrDefault) is { } toggle)
@@ -200,6 +226,9 @@ internal sealed class Driver : IDisposable
             lines.AddRange(subtree);
         }
     }
+
+    // One element, one line: line breaks in a name or a value are written out.
+    private static string? OneLine(string? text) => text?.Replace("\r", "\\r", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal);
 
     // Positions are never compared, so the app's windows can be put on another screen than the one being worked on.
     private void MoveToScreen()
@@ -353,26 +382,34 @@ internal sealed class Driver : IDisposable
             ?? throw new UiException($"no element {Describe(target, request.Name, request.ControlType)} in window '{Read(() => window.Name)}'");
         if (request.Click is not null || (target is null && request.Type is null && request.Select is null && request.Check is null && request.Uncheck is null))
         {
-            Click(element);
+            Click(element, window);
         }
         else if (request.Type is not null)
         {
-            element.Patterns.Value.PatternOrDefault?.SetValue(request.Text ?? "");
-            if (element.Patterns.Value.PatternOrDefault is null)
+            if (element.Patterns.Value.PatternOrDefault is { } value)
             {
-                element.Focus();
-                Keyboard.Type(request.Text ?? "");
+                Detached(() => value.SetValue(request.Text ?? ""));
+            }
+            else
+            {
+                // Without a value to set, the text is typed: only into the app, brought to the front for it.
+                InFront(window, () =>
+                {
+                    element.Focus();
+                    Keyboard.Type(request.Text ?? "");
+                    return true;
+                });
             }
         }
         else if (request.Select is not null)
         {
             var item = request.Item ?? throw new UiException("select needs an item");
-            if (!SelectInNativeComboBox(element, item))
+            if (!Detached(() => SelectInNativeComboBox(element, item), notYet: true))
             {
                 // Any other drop-down list closes when its window is not in front.
                 InFront(window, () =>
                 {
-                    SelectItem(element, item);
+                    SelectItem(element, item, window);
                     return true;
                 });
             }
@@ -381,13 +418,31 @@ internal sealed class Driver : IDisposable
         {
             var wanted = request.Check is not null ? ToggleState.On : ToggleState.Off;
             var toggle = element.Patterns.Toggle.PatternOrDefault ?? throw new UiException("the element cannot be checked or unchecked");
-            for (var attempt = 0; attempt < 3 && toggle.ToggleState.Value != wanted; attempt++)
+            Detached(() =>
             {
-                toggle.Toggle();
-            }
+                for (var attempt = 0; attempt < 3 && toggle.ToggleState.Value != wanted; attempt++)
+                {
+                    toggle.Toggle();
+                }
+            });
         }
 
         return new Reply(true);
+    }
+
+    // An action whose handler opens a modal dialog does not return until the dialog closes. It runs apart and is waited
+    // for a moment only: its failure is reported, and the tool then waits for the windows to settle, dialog included.
+    private static void Detached(Action action) => Detached(() => { action(); return true; }, notYet: true);
+
+    private static T Detached<T>(Func<T> action, T notYet)
+    {
+        var running = Task.Run(action);
+        if (!running.Wait(TimeSpan.FromSeconds(2)))
+        {
+            return notYet;
+        }
+
+        return running.Exception is { } failed ? throw failed.InnerException ?? failed : running.Result;
     }
 
     // The window a step acts in: the one it names; otherwise a dialog the app has open, otherwise its main window.
@@ -448,10 +503,8 @@ internal sealed class Driver : IDisposable
     private static string Describe(string? automationId, string? name, string? controlType) =>
         string.Join(" ", new[] { automationId is null ? null : $"#{automationId}", name is null ? null : $"\"{name}\"", controlType }.OfType<string>());
 
-    // Invoke where the control offers it, so that no mouse movement or screen position is involved. Invoking a button
-    // that opens a modal dialog does not return until the dialog closes, so it runs apart and is not waited for long:
-    // the tool then waits for the windows to settle, dialog included.
-    private static void Click(AutomationElement element)
+    // Invoke where the control offers it, so that no mouse movement or screen position is involved; see Detached.
+    private static void Click(AutomationElement element, AutomationElement window)
     {
         // A button with a window of its own (WinForms, Win32) gets the click as a posted message, which returns at
         // once: UI Automation's invoke runs the click inside the app and blocks it while a dialog it opens is up.
@@ -462,27 +515,28 @@ internal sealed class Driver : IDisposable
         }
         else if (element.Patterns.Invoke.PatternOrDefault is { } invoke)
         {
-            var invoking = Task.Run(invoke.Invoke);
-            if (invoking.Wait(TimeSpan.FromSeconds(1)) && invoking.Exception is { } failed)
-            {
-                throw failed.InnerException ?? failed;
-            }
+            Detached(invoke.Invoke);
         }
         else if (element.Patterns.Toggle.PatternOrDefault is { } toggle)
         {
-            toggle.Toggle();
+            Detached(toggle.Toggle);
         }
         else if (element.Patterns.SelectionItem.PatternOrDefault is { } item)
         {
-            item.Select();
+            Detached(item.Select);
         }
         else
         {
-            element.Click();
+            // Only a mouse click is left: on the app, brought to the front for it.
+            InFront(window, () =>
+            {
+                element.Click();
+                return true;
+            });
         }
     }
 
-    private void SelectItem(AutomationElement element, string item)
+    private void SelectItem(AutomationElement element, string item, AutomationElement window)
     {
         var expand = element.Patterns.ExpandCollapse.PatternOrDefault;
         expand?.Expand();
@@ -502,11 +556,11 @@ internal sealed class Driver : IDisposable
         }
         if (found.Patterns.SelectionItem.PatternOrDefault is { } selection)
         {
-            selection.Select();
+            Detached(selection.Select);
         }
         else
         {
-            Click(found);
+            Click(found, window);
         }
 
         if (expand is not null && expand.ExpandCollapseState.ValueOrDefault == ExpandCollapseState.Expanded)
@@ -549,7 +603,7 @@ internal sealed class Driver : IDisposable
             }
             if (index == parts.Length - 1)
             {
-                Click(item);
+                Click(item, window);
             }
             else
             {
@@ -566,7 +620,7 @@ internal sealed class Driver : IDisposable
                 }
                 else
                 {
-                    Click(item);
+                    Click(item, window);
                 }
 
                 Thread.Sleep(150);

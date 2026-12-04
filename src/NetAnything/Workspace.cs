@@ -11,10 +11,10 @@ public sealed record StartConfig(
     string? WorkingDirectory = null,
     Dictionary<string, string>? Environment = null);
 
-/// <param name="Kind">"http" for an app that answers requests, "console" for a program whose runs are the steps.</param>
-/// <param name="Files">Console only: folders whose changes after each step are compared, and put back after every run.</param>
-/// <param name="StepTimeoutSeconds">Console only: a run that takes longer fails.</param>
-/// <param name="Build">Console only: run once before the steps, its output not recorded, so that <c>dotnet run --no-build</c> prints only what the program prints.</param>
+/// <param name="Kind">"http" for an app that answers requests; "console", "worker", "library" or "desktop" for the other kinds.</param>
+/// <param name="Files">Not for http: folders whose changes after each step are compared, and put back after every run.</param>
+/// <param name="StepTimeoutSeconds">Not for http: a step that takes longer fails.</param>
+/// <param name="Build">Not for http: run once before the steps, its output not recorded, so that <c>dotnet run --no-build</c> prints only what the program prints.</param>
 public sealed record Config(
     StartConfig? Start,
     string? BaseUrl = null,
@@ -147,7 +147,7 @@ public sealed class Workspace(string repoDirectory)
 
     public string RepoDirectory { get; } = repoDirectory;
 
-    /// <summary>A pattern for log lines from the config (compareLog, waitForLog), refused when it is not a valid regular expression.</summary>
+    /// <summary>A pattern from the config (compareLog, waitForLog, readyWindow, a step's window), refused when it is not a valid regular expression.</summary>
     public static System.Text.RegularExpressions.Regex LogPattern(string pattern)
     {
         try
@@ -228,9 +228,14 @@ public sealed class Workspace(string repoDirectory)
                 throw new ToolException($"{FolderName}/config.json describes a worker but nothing it changes: list its databases, the folders it writes to (files), the services it calls (standIns), or log lines to compare (compareLog).");
             }
 
-            if (config.CompareLog is not null)
+            if (config.StepTimeoutSeconds <= 0 || config.QuietMilliseconds <= 0)
             {
-                LogPattern(config.CompareLog);
+                throw new ToolException($"{FolderName}/config.json has a stepTimeoutSeconds or quietMilliseconds that is not above zero.");
+            }
+
+            foreach (var pattern in new[] { config.CompareLog, config.ReadyWindow }.OfType<string>())
+            {
+                LogPattern(pattern);
             }
 
             foreach (var folder in config.Files ?? [])
@@ -305,9 +310,9 @@ public sealed class Workspace(string repoDirectory)
                     throw new ToolException($"{FolderName}/requests.json step '{step.Id}': {problem}.");
                 }
 
-                if (step.WaitForLog is not null)
+                foreach (var pattern in new[] { step.WaitForLog, step.Window }.OfType<string>())
                 {
-                    LogPattern(step.WaitForLog);
+                    LogPattern(pattern);
                 }
 
                 if (config.IsConsole)

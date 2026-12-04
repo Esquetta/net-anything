@@ -126,6 +126,7 @@ public class DesktopTests
     [InlineData("""[ { "id": "a", "click": "A", "key": "Enter" } ]""", "one action")]
     [InlineData("""[ { "id": "a", "type": "NameBox" } ]""", "type needs a text")]
     [InlineData("""[ { "id": "a", "click": "A", "args": ["x"] } ]""", "nothing else")]
+    [InlineData("""[ { "id": "a", "click": "A", "window": "[" } ]""", "not a valid regular expression")]
     public async Task Record_refuses_a_desktop_step_of_the_wrong_shape(string steps, string named)
     {
         using var repo = DesktopRepo(steps);

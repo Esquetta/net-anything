@@ -21,15 +21,16 @@
     <MSBuild Projects="$(CallHostProject)" Targets="Restore" Properties="CallHostRestore=true" />
     <MSBuild Projects="$(CallHostProject)" Targets="Build"
              Properties="TargetFramework=%(CallHostFramework.Identity);Configuration=$(Configuration);OutDir=$(TargetDir)callhost/%(CallHostFramework.Identity)/" />
-    <MSBuild Projects="$(UiHostProject)" Targets="Restore" Properties="UiHostRestore=true" />
-    <MSBuild Projects="$(UiHostProject)" Targets="Build" Properties="Configuration=$(Configuration);OutDir=$(TargetDir)uihost/" />
+    <MSBuild Projects="$(UiHostProject)" Targets="Restore" Properties="UiHostRestore=true" RemoveProperties="TargetFramework" />
+    <MSBuild Projects="$(UiHostProject)" Targets="Build" Properties="Configuration=$(Configuration);OutDir=$(TargetDir)uihost/" RemoveProperties="TargetFramework" />
   </Target>
 
   <Target Name="PublishCallHost" AfterTargets="Publish">
     <ItemGroup>
-      <CallHostFile Include="$(TargetDir)callhost/**/*;$(TargetDir)uihost/**/*" />
+      <CallHostFile Include="$(TargetDir)callhost/**/*" Folder="callhost/" />
+      <CallHostFile Include="$(TargetDir)uihost/**/*" Folder="uihost/" />
     </ItemGroup>
-    <Copy SourceFiles="@(CallHostFile)" DestinationFiles="@(CallHostFile->'$(PublishDir)$([MSBuild]::MakeRelative($(TargetDir), %(FullPath)))')" />
+    <Copy SourceFiles="@(CallHostFile)" DestinationFiles="@(CallHostFile->'$(PublishDir)%(Folder)%(RecursiveDir)%(Filename)%(Extension)')" />
   </Target>
 
 </Project>

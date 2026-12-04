@@ -207,7 +207,7 @@ A class library has no program of its own; its behaviour is what its public API 
 
 ### Desktop apps
 
-A WinForms or WPF app (or anything else with Windows UI Automation, including .NET Framework apps) is driven through its windows. Each step is one action; its result is the app's window tree afterwards:
+A WinForms or WPF app (or anything else Windows UI Automation can see) is driven through its windows. Each step is one action; its result is the app's window tree afterwards:
 
 ```json
 {
@@ -233,8 +233,8 @@ A WinForms or WPF app (or anything else with Windows UI Automation, including .N
 
 - Actions: `click`, `type` (with `text`), `select` (with `item`), `check`, `uncheck`, `key` (`"Enter"`, `"Ctrl+S"`), `menu` (`"File>Save"`), `close`. The element is found by its automation id (a WinForms control's `Name`, a WPF `x:Name` or `AutomationProperties.AutomationId`), or by `name` and `controlType`, in the window named by `window` (a pattern for its title), otherwise in a dialog the app has open, otherwise in its main window.
 - After an action the step is done when the windows, and any databases, files and calls to stand-ins, stop changing for `quietMilliseconds` (default 1000), or when an element with the automation id `waitFor` shows.
-- Compared per step: one line per element of the app's windows, with its type, automation id, name, value and state (checked, selected, expanded, disabled), and the rows of lists and tables. No pixels, positions or sizes. At the end the main window is asked to close; what the app does then (a "save changes?" question) is the step `(end)`.
-- It needs an interactive Windows session. Clicks, typing into fields and combo boxes go through UI Automation and window messages and leave your own window alone; `menu`, `key` and other drop-down lists bring the app to the front for a moment and then give the front back. Set `NETANYTHING_SCREEN` (for example `2`) to have the app's windows put on another screen than the one you work on. Typing while a desktop gate runs can still reach the app in those moments.
+- Compared per step: one line per element of the app's windows, with its type, automation id, name, value and state (checked, selected, expanded, disabled), and the rows of lists and tables. No pixels, positions or sizes. At the end the app's windows are asked to close; what the app does then (a "save changes?" question) is the step `(end)`.
+- It needs an interactive Windows session. The app is started without taking the front. Clicks, typing into fields and combo boxes go through UI Automation and window messages and leave your own window alone; `menu`, `key`, other drop-down lists, and an element that can only be clicked with the mouse or typed into with keys, bring the app to the front for a moment and then give the front back. Set `NETANYTHING_SCREEN` (for example `2`) to have the app's windows put on another screen than the one you work on. Typing while a desktop gate runs can still reach the app in those moments.
 
 ### When the changed app starts differently
 

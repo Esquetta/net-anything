@@ -55,11 +55,13 @@ Last updated: 2026-11-30.
 
 | 2026-12-03 | A recording made on a Windows developer machine, gated on GitHub Actions runners with other names (`windows-latest`, `ubuntu-latest`), the tool built from source on each: 6/6 and PASS on both; with the page printing a name that is not the runner's, the gate failed on that step on both. The first run failed on another step: a local time rendered with its UTC offset (`+03:00` recorded, `+00:00` on the runners). With the runners set to the recording's time zone it passed. First run of the tool on Linux. After the tool learned to scrub the machine's own UTC offset after a local time, the app was recorded again and passed on both runners in UTC, with no time zone set | [Esquetta/net-anything-ci-trial](https://github.com/Esquetta/net-anything-ci-trial), the built-in fixture app |
 
+| 2026-12-04 | A desktop app: the ExpenseIt WPF sample (MIT, `microsoft/WPF-Samples` at `811d01e`), built for .NET 8 and .NET 10 from one project. `record` took 7 actions (two text boxes, a WPF combo box, a radio button, a button opening a modal dialog, a button in it, and OK, which opens a message box) plus `(start)` and `(end)`; two runs matched with no scrub rule. The app ran on a second screen while the machine was in use. Gated against the .NET 10 build: 7/7, PASS. With one cost center renamed in the .NET 10 build, the gate failed at the step that selects it (`no item "Marketing"`) and in every later step. Found on the way: a closed WPF combo box has no value of its own, so its selected item is now shown. The packed and installed tool passed the same gate | `microsoft/WPF-Samples`, Windows 11 |
+
 | 2026-12-02 | A port done route by route: the finished MVC port was recorded again and passed (21/21). With its picture route changed to answer 404, `gate --allow-unported` printed "20 of 21 steps served by the new app", named `07-picture` and ended with `PASS WITH UNPORTED STEPS: not done`; plain `gate` showed the same step as a difference and failed. One route, taken out by hand; no port was actually done in stages | same repository, `eShopLegacyMVC` |
 
 ## Tested
 
-263 automated tests. They run on every push to `main` on GitHub Actions (`windows-latest` and `ubuntu-latest`), followed by `selftest` of the packed and installed tool; first green on both on 2026-12-03. Locally on Windows 11, .NET SDK 10.0.404.
+264 automated tests. They run on every push to `main` on GitHub Actions (`windows-latest` and `ubuntu-latest`), followed by `selftest` of the packed and installed tool; first green on both on 2026-12-03. Locally on Windows 11, .NET SDK 10.0.404.
 
 - Comparison of status, headers, cookies and body; scrub rules; server errors compared by exception type, or by body when no type is found.
 - Rule proposals for anti-forgery tokens, data-protected cookies, JWTs, GUIDs and clock values, including two runs that fall in the same second. A proposed rule applies only to the steps where the noise was seen. A clock rule keeps the time zone suffix comparable, except the recording machine's own offset right after a scrubbed time, which matches the gating machine's offset (also negative, without a colon or a space); an offset elsewhere, or another offset, is compared; on a machine in UTC no offset is scrubbed.
@@ -127,8 +129,9 @@ Last updated: 2026-11-30.
   - Output whose order changes from run to run (parallel work) cannot be recorded; `record` refuses it and shows both orders.
   - Paths printed with the system's separator (`.\samples` on Windows, `./samples` on Linux) differ between systems.
   - Files are read whole into memory, after every step; very large output folders are slow.
-- **Desktop apps have passed on a test app only** (WinForms, .NET 8 → .NET 10, with the app on a second screen while the machine was in use). Not done or not known:
-  - No real WinForms or WPF app has been gated yet; WPF has not been driven at all.
+- **Desktop apps have passed on one WPF app, once** (see Verified), and on the WinForms test app. Not done or not known:
+  - No real WinForms app has been gated; .NET Framework desktop apps have not been driven.
+  - The app is started so that it does not take the front. An app started through another process (`dotnet run`) or one that brings itself to the front can still take it.
   - WinForms reports a window's controls in an order that changes with focus, so siblings are sorted, except inside lists, tables, menus, trees and tabs, whose order is compared.
   - `menu`, `key` and drop-down lists other than a native combo box take the front for a moment; keystrokes typed then reach the app. A menu whose drop-down closes while opening is opened again, up to two seconds.
   - Drag and drop, mouse positions, painted content (charts, custom-drawn controls) and anything not exposed through UI Automation are not seen.
