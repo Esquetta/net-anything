@@ -445,7 +445,8 @@ internal sealed class Driver : IDisposable
     private static T Detached<T>(Func<T> action, T notYet)
     {
         var running = Task.Run(action);
-        if (!running.Wait(TimeSpan.FromSeconds(2)))
+        // Waiting on the handle does not throw: a failure is reported as itself, not wrapped.
+        if (!((IAsyncResult)running).AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(2)))
         {
             return notYet;
         }
