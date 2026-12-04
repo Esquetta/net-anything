@@ -39,6 +39,9 @@ internal sealed class Driver : IDisposable
     // The window in front when the host started, before the app did: a new app takes the front, and it is given back.
     private readonly IntPtr _frontBefore = GetForegroundWindow();
     private int _root;
+
+    // Set once attached; static because the actions that bring the app to the front are.
+    private static FrontGuard? _guard;
     private Regex _main = new(".*");
     private System.Windows.Forms.Screen? _screen;
 
@@ -72,6 +75,7 @@ internal sealed class Driver : IDisposable
     private Reply Attach(Request request)
     {
         _root = request.Pid;
+        _guard ??= new FrontGuard(_root, _frontBefore);
         var title = _main = new Regex(request.Window ?? ".*");
         var screens = System.Windows.Forms.Screen.AllScreens;
         if (request.Screen is { } screen)
@@ -97,7 +101,7 @@ internal sealed class Driver : IDisposable
                 GetWindowThreadProcessId(GetForegroundWindow(), out var front);
                 if (_frontBefore != IntPtr.Zero && ProcessTree.Of(_root).Contains((int)front))
                 {
-                    ToFront(_frontBefore);
+                    ToFront(_frontBefore, pressAlt: false);
                 }
 
                 return new Reply(true);
@@ -254,13 +258,14 @@ internal sealed class Driver : IDisposable
     // lets a background process take the front only while attached to the input of the one in front.
     private static T InFront<T>(AutomationElement window, Func<T> action)
     {
+        using var allowed = _guard?.Allow();
         var before = GetForegroundWindow();
         try
         {
             var handle = Read(() => window.Properties.NativeWindowHandle.ValueOrDefault);
             if (handle != IntPtr.Zero)
             {
-                ToFront(handle);
+                ToFront(handle, pressAlt: true);
                 // Keys and mouse clicks go to whatever is in front: never to the window being used instead of the app.
                 GetWindowThreadProcessId(GetForegroundWindow(), out var front);
                 GetWindowThreadProcessId(handle, out var app);
@@ -280,12 +285,14 @@ internal sealed class Driver : IDisposable
         {
             if (before != IntPtr.Zero)
             {
-                ToFront(before);
+                ToFront(before, pressAlt: false);
             }
         }
     }
 
-    private static void ToFront(IntPtr window)
+    // Giving the front back never presses Alt: the app is in front then, and Alt would open its menu for whatever is
+    // typed next. Attached to the input of the window in front, setting the front needs no key.
+    private static void ToFront(IntPtr window, bool pressAlt)
     {
         for (var attempt = 0; attempt < 5 && GetForegroundWindow() != window; attempt++)
         {
@@ -294,9 +301,14 @@ internal sealed class Driver : IDisposable
             var attached = front != current && AttachThreadInput(current, front, true);
             try
             {
-                // A key event from this process lifts Windows' lock on who may take the front; Alt alone does nothing.
-                keybd_event(AltKey, 0, 0, UIntPtr.Zero);
-                keybd_event(AltKey, 0, KeyUp, UIntPtr.Zero);
+                // Only when that was not enough: a key event from this process lifts Windows' lock on who may take the
+                // front. Alt alone does nothing in the window it reaches, unless that window has a menu.
+                if (pressAlt && attempt > 0)
+                {
+                    keybd_event(AltKey, 0, 0, UIntPtr.Zero);
+                    keybd_event(AltKey, 0, KeyUp, UIntPtr.Zero);
+                }
+
                 BringWindowToTop(window);
                 SetForegroundWindow(window);
             }
@@ -317,6 +329,24 @@ internal sealed class Driver : IDisposable
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+
+    private static IntPtr? NativeEdit(AutomationElement element)
+    {
+        var handle = Read(() => element.Properties.NativeWindowHandle.ValueOrDefault);
+        if (handle == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        var name = new StringBuilder(256);
+        GetClassName(handle, name, name.Capacity);
+        return name.ToString().Contains("EDIT", StringComparison.OrdinalIgnoreCase) ? handle : null;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
+
+    private const uint SetText = 0x000C;
 
     // A native combo box (WinForms, Win32) is set through its own messages, as if the user had picked the item, with
     // no drop-down to open and nothing brought to the front.
@@ -393,7 +423,13 @@ internal sealed class Driver : IDisposable
         }
         else if (request.Type is not null)
         {
-            if (element.Patterns.Value.PatternOrDefault is { } value)
+            if (NativeEdit(element) is { } edit)
+            {
+                // UI Automation's own way into a native edit box brings its window to the front; the box's own message
+                // does not, and the app hears of the change as from a user.
+                Detached(() => SendMessage(edit, SetText, IntPtr.Zero, request.Text ?? ""));
+            }
+            else if (element.Patterns.Value.PatternOrDefault is { } value)
             {
                 Detached(() => value.SetValue(request.Text ?? ""));
             }
