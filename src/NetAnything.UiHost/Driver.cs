@@ -345,13 +345,18 @@ internal sealed class Driver : IDisposable
         GetClassName(handle, name, name.Capacity);
         var type = name.ToString();
         if (!type.Contains("EDIT", StringComparison.OrdinalIgnoreCase) || type.Contains("RICHEDIT", StringComparison.OrdinalIgnoreCase)
-            || !IsWindowEnabled(handle) || (GetWindowLong(handle, Style) & (Multiline | ReadOnly | NumbersOnly)) != 0)
+            || !IsWindowEnabled(handle) || !IsWindowEnabled(GetAncestor(handle, RootWindow)) || (GetWindowLong(handle, Style) & (Multiline | ReadOnly | NumbersOnly)) != 0)
         {
             return null;
         }
 
         return text.Length <= SendMessage(handle, GetLimitText, IntPtr.Zero, IntPtr.Zero).ToInt64() ? handle : null;
     }
+
+    private const uint RootWindow = 2;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr window, uint flags);
 
     private const int Style = -16;
     private const int Multiline = 0x0004;
@@ -585,6 +590,12 @@ internal sealed class Driver : IDisposable
             GetClassName(parent, parentType, parentType.Capacity);
             if (parentType.ToString() == "#32770")
             {
+                // As for a user, a disabled button does nothing.
+                if (!IsWindowEnabled(handle))
+                {
+                    throw new UiException("the button is disabled");
+                }
+
                 PostMessage(parent, Command, new IntPtr(GetDlgCtrlID(handle) & 0xFFFF), handle);
             }
             else
