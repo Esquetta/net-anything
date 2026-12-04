@@ -16,6 +16,29 @@ internal sealed class FrontGuard
 
     // The delegate is kept alive for as long as the hook is set.
     private readonly WinEventProc _onForeground;
+    private readonly Pace _pace = new(10, TimeSpan.FromSeconds(1));
+
+    private sealed class Pace(int most, TimeSpan per)
+    {
+        private readonly Queue<DateTime> _times = new();
+
+        public bool Take()
+        {
+            var now = DateTime.UtcNow;
+            while (_times.Count > 0 && now - _times.Peek() > per)
+            {
+                _times.Dequeue();
+            }
+
+            if (_times.Count >= most)
+            {
+                return false;
+            }
+
+            _times.Enqueue(now);
+            return true;
+        }
+    }
 
     public FrontGuard(int root, IntPtr userFront)
     {
@@ -72,14 +95,23 @@ internal sealed class FrontGuard
         }
 
         var appThread = GetWindowThreadProcessId(window, out var process);
-        if (!ProcessTree.Of(_root).Contains((int)process))
+        var tree = ProcessTree.Of(_root);
+        if (!tree.Contains((int)process))
         {
-            // The user moved on to another window: that is the one to give the front back to.
-            _userFront = window;
+            // The user moved on to another window: that is the one to give the front back to. A window already gone
+            // or not shown (the task switcher) is not one to go back to.
+            if (process != 0 && IsWindowVisible(window))
+            {
+                _userFront = window;
+            }
+
             return;
         }
 
-        if (_allowed > 0 || _userFront == IntPtr.Zero)
+        // Events arrive late: act only if the app is still in front and it was not meant to be, and not against an app
+        // that keeps taking the front back (at most ten times a second).
+        GetWindowThreadProcessId(GetForegroundWindow(), out var front);
+        if (_allowed > 0 || !IsWindow(_userFront) || !tree.Contains((int)front) || !_pace.Take())
         {
             return;
         }
@@ -141,4 +173,13 @@ internal sealed class FrontGuard
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindow(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr window);
 }

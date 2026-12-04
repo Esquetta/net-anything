@@ -131,9 +131,9 @@ Last updated: 2026-11-30.
   - Files are read whole into memory, after every step; very large output folders are slow.
 - **Desktop apps have passed on one WPF app, once** (see Verified), and on the WinForms test app. Not done or not known:
   - No real WinForms app has been gated; .NET Framework desktop apps have not been driven.
-  - The app is started so that it does not take the front, and when it takes the front by itself (a dialog it shows), the front is given back within a few hundredths of a second. Keystrokes typed in that moment can still reach the app; in the test runs, with the machine in use, none did after this was added.
+  - The app is started so that it does not take the front. Whenever one of its windows comes to the front outside an action that needs it (a dialog it shows, or a click on it), the front goes back to the window used before; the host's log showed 20 to 40 ms between the two. Keystrokes typed in that moment can still reach the app. In the two full test runs after this was added, with the machine in use, none did.
   - WinForms reports a window's controls in an order that changes with focus, so siblings are sorted, except inside lists, tables, menus, trees and tabs, whose order is compared.
-  - `menu`, `key` and drop-down lists other than a native combo box take the front for a moment; keystrokes typed then reach the app. A menu whose drop-down closes while opening is opened again, up to two seconds.
+  - `menu`, `key`, drop-down lists other than a native combo box, and elements that can only be clicked with the mouse or typed into with keys take the front for a moment; keystrokes typed then reach the app. Text goes into a plain single-line edit box by its own message; multi-line, read-only, rich and length-limited boxes go through UI Automation. A menu whose drop-down closes while opening is opened again, up to two seconds.
   - Drag and drop, mouse positions, painted content (charts, custom-drawn controls) and anything not exposed through UI Automation are not seen.
   - On a build server it needs a desktop session (the GitHub Actions Windows runners have one).
 - **Libraries have passed on one library, once** (see Verified). Not done or not known:

@@ -330,7 +330,10 @@ internal sealed class Driver : IDisposable
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
 
-    private static IntPtr? NativeEdit(AutomationElement element)
+    // A plain single-line edit box a user could type this text into. WM_SETTEXT skips what typing goes through: a
+    // multi-line box does not report the change, and read-only, disabled, numbers-only and length limits are not
+    // applied; those boxes, and rich edit boxes, go through UI Automation.
+    private static IntPtr? NativeEdit(AutomationElement element, string text)
     {
         var handle = Read(() => element.Properties.NativeWindowHandle.ValueOrDefault);
         if (handle == IntPtr.Zero)
@@ -340,8 +343,27 @@ internal sealed class Driver : IDisposable
 
         var name = new StringBuilder(256);
         GetClassName(handle, name, name.Capacity);
-        return name.ToString().Contains("EDIT", StringComparison.OrdinalIgnoreCase) ? handle : null;
+        var type = name.ToString();
+        if (!type.Contains("EDIT", StringComparison.OrdinalIgnoreCase) || type.Contains("RICHEDIT", StringComparison.OrdinalIgnoreCase)
+            || !IsWindowEnabled(handle) || (GetWindowLong(handle, Style) & (Multiline | ReadOnly | NumbersOnly)) != 0)
+        {
+            return null;
+        }
+
+        return text.Length <= SendMessage(handle, GetLimitText, IntPtr.Zero, IntPtr.Zero).ToInt64() ? handle : null;
     }
+
+    private const int Style = -16;
+    private const int Multiline = 0x0004;
+    private const int ReadOnly = 0x0800;
+    private const int NumbersOnly = 0x2000;
+    private const uint GetLimitText = 0x00D5;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindowEnabled(IntPtr window);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowLong(IntPtr window, int index);
 
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
@@ -423,10 +445,10 @@ internal sealed class Driver : IDisposable
         }
         else if (request.Type is not null)
         {
-            if (NativeEdit(element) is { } edit)
+            if (NativeEdit(element, request.Text ?? "") is { } edit)
             {
                 // UI Automation's own way into a native edit box brings its window to the front; the box's own message
-                // does not, and the app hears of the change as from a user.
+                // does not, and the app hears of the change (EN_CHANGE) as from a user.
                 Detached(() => SendMessage(edit, SetText, IntPtr.Zero, request.Text ?? ""));
             }
             else if (element.Patterns.Value.PatternOrDefault is { } value)
@@ -556,7 +578,19 @@ internal sealed class Driver : IDisposable
         var handle = Read(() => element.Properties.NativeWindowHandle.ValueOrDefault);
         if (handle != IntPtr.Zero && Read(() => element.Properties.ControlType.ValueOrDefault) == FlaUI.Core.Definitions.ControlType.Button)
         {
-            PostMessage(handle, ButtonClick, IntPtr.Zero, IntPtr.Zero);
+            // A button in a dialog box (a message box) ignores BM_CLICK while the box is not the active window, which
+            // it is not with the front given back; its dialog hears of the click as WM_COMMAND BN_CLICKED instead.
+            var parent = GetParent(handle);
+            var parentType = new StringBuilder(16);
+            GetClassName(parent, parentType, parentType.Capacity);
+            if (parentType.ToString() == "#32770")
+            {
+                PostMessage(parent, Command, new IntPtr(GetDlgCtrlID(handle) & 0xFFFF), handle);
+            }
+            else
+            {
+                PostMessage(handle, ButtonClick, IntPtr.Zero, IntPtr.Zero);
+            }
         }
         else if (element.Patterns.Invoke.PatternOrDefault is { } invoke)
         {
