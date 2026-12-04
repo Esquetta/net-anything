@@ -261,6 +261,13 @@ internal sealed class Driver : IDisposable
             if (handle != IntPtr.Zero)
             {
                 ToFront(handle);
+                // Keys and mouse clicks go to whatever is in front: never to the window being used instead of the app.
+                GetWindowThreadProcessId(GetForegroundWindow(), out var front);
+                GetWindowThreadProcessId(handle, out var app);
+                if (front != app)
+                {
+                    throw new UiException("the app could not be brought to the front for this action");
+                }
             }
             else
             {
@@ -418,13 +425,14 @@ internal sealed class Driver : IDisposable
         {
             var wanted = request.Check is not null ? ToggleState.On : ToggleState.Off;
             var toggle = element.Patterns.Toggle.PatternOrDefault ?? throw new UiException("the element cannot be checked or unchecked");
-            Detached(() =>
+            // A toggle still running has opened a dialog; what happens next is up to the next step, so no more toggles.
+            for (var attempt = 0; attempt < 3 && toggle.ToggleState.Value != wanted; attempt++)
             {
-                for (var attempt = 0; attempt < 3 && toggle.ToggleState.Value != wanted; attempt++)
+                if (!Detached(() => { toggle.Toggle(); return true; }, notYet: false))
                 {
-                    toggle.Toggle();
+                    break;
                 }
-            });
+            }
         }
 
         return new Reply(true);

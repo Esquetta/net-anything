@@ -122,6 +122,29 @@ public class DesktopTests
         Assert.Contains("missing: no element #NoSuchButton", output);
     }
 
+    [WindowsFact]
+    public async Task A_relative_command_is_found_from_its_working_directory()
+    {
+        using var repo = new TargetRepo();
+        var folder = Path.Combine(AppContext.BaseDirectory, "fixture-desktop").Replace("\\", "/");
+        repo.Write(".netanything/config.json", $$"""
+            {
+              "kind": "desktop",
+              "start": { "command": "net8.0-windows/NetAnything.FixtureDesktop.exe", "workingDirectory": "{{folder}}" },
+              "readyWindow": "^Shop$",
+              "files": ["out/"],
+              "stepTimeoutSeconds": 20
+            }
+            """);
+        repo.Write(".netanything/requests.json", """[ { "id": "type-mug", "type": "NameBox", "text": "Mug" } ]""");
+        repo.Commit("a desktop app started by a relative path");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.True(exitCode == 0, output);
+        Assert.Contains("value=\\\"Mug\\\"", repo.Read(".netanything/recording.json"));
+    }
+
     [Theory]
     [InlineData("""[ { "id": "a", "click": "A", "key": "Enter" } ]""", "one action")]
     [InlineData("""[ { "id": "a", "type": "NameBox" } ]""", "type needs a text")]

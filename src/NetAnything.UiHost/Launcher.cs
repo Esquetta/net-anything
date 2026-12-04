@@ -20,10 +20,13 @@ internal static class Launcher
             StdOutput = GetStdHandle(StdOutputHandle),
             StdError = GetStdHandle(StdErrorHandle),
         };
-        var line = new StringBuilder(string.Join(' ', command.Select(Quote)));
+        // A path is taken from the working directory, as a shell there would; a bare name is searched for.
+        var program = command[0].IndexOfAny(['/', '\\']) >= 0 ? Path.GetFullPath(command[0]) : command[0];
+        var line = new StringBuilder(string.Join(' ', command.Skip(1).Prepend(program).Select(Quote)));
         if (!CreateProcess(null, line, IntPtr.Zero, IntPtr.Zero, true, 0, IntPtr.Zero, null, ref start, out var started))
         {
-            Console.Error.WriteLine($"'{command[0]}' could not be started: {new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()).Message}");
+            var error = Marshal.GetLastPInvokeError();
+            Console.Error.WriteLine($"'{command[0]}' could not be started: {new System.ComponentModel.Win32Exception(error).Message}");
             return 127;
         }
 
