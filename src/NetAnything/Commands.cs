@@ -141,7 +141,7 @@ public static partial class Commands
         var startDiffers = allDiffs.Any(diff => diff.StepId == Response.StartStep);
         var endDiffers = allDiffs.Any(diff => diff.StepId == Response.EndStep);
         output.WriteLine($"{stepIds.Count - allDiffs.Count(diff => stepIds.Contains(diff.StepId))}/{stepIds.Count} steps match"
-            + (startDiffers ? "; the starting data differs" : "") + (endDiffers ? "; what the worker does while stopping differs" : "") + ".");
+            + (startDiffers ? "; the starting data differs" : "") + (endDiffers ? "; what the app does while it stops or closes differs" : "") + ".");
         WriteIncomparable(output, rules, compare);
 
         var requests = workspace.Requests;

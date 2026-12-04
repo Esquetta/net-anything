@@ -59,7 +59,7 @@ Last updated: 2026-11-30.
 
 ## Tested
 
-254 automated tests. They run on every push to `main` on GitHub Actions (`windows-latest` and `ubuntu-latest`), followed by `selftest` of the packed and installed tool; first green on both on 2026-12-03. Locally on Windows 11, .NET SDK 10.0.404.
+263 automated tests. They run on every push to `main` on GitHub Actions (`windows-latest` and `ubuntu-latest`), followed by `selftest` of the packed and installed tool; first green on both on 2026-12-03. Locally on Windows 11, .NET SDK 10.0.404.
 
 - Comparison of status, headers, cookies and body; scrub rules; server errors compared by exception type, or by body when no type is found.
 - Rule proposals for anti-forgery tokens, data-protected cookies, JWTs, GUIDs and clock values, including two runs that fall in the same second. A proposed rule applies only to the steps where the noise was seen. A clock rule keeps the time zone suffix comparable, except the recording machine's own offset right after a scrubbed time, which matches the gating machine's offset (also negative, without a colon or a space); an offset elsewhere, or another offset, is compared; on a machine in UTC no offset is scrubbed.
@@ -127,7 +127,12 @@ Last updated: 2026-11-30.
   - Output whose order changes from run to run (parallel work) cannot be recorded; `record` refuses it and shows both orders.
   - Paths printed with the system's separator (`.\samples` on Windows, `./samples` on Linux) differ between systems.
   - Files are read whole into memory, after every step; very large output folders are slow.
-  - Desktop apps are not supported.
+- **Desktop apps have passed on a test app only** (WinForms, .NET 8 → .NET 10, with the app on a second screen while the machine was in use). Not done or not known:
+  - No real WinForms or WPF app has been gated yet; WPF has not been driven at all.
+  - WinForms reports a window's controls in an order that changes with focus, so siblings are sorted, except inside lists, tables, menus, trees and tabs, whose order is compared.
+  - `menu`, `key` and drop-down lists other than a native combo box take the front for a moment; keystrokes typed then reach the app. A menu whose drop-down closes while opening is opened again, up to two seconds.
+  - Drag and drop, mouse positions, painted content (charts, custom-drawn controls) and anything not exposed through UI Automation are not seen.
+  - On a build server it needs a desktop session (the GitHub Actions Windows runners have one).
 - **Libraries have passed on one library, once** (see Verified). Not done or not known:
   - Generic methods cannot be called, and extension methods only as the static methods they are.
   - A result is what System.Text.Json writes of it: public properties and fields. Private state, and a getter's side effects, are not compared; save the object and call what shows them.

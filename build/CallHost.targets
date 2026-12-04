@@ -12,17 +12,24 @@
     <CallHostProject>$(MSBuildThisFileDirectory)../src/NetAnything.CallHost/NetAnything.CallHost.csproj</CallHostProject>
   </PropertyGroup>
 
+  <!-- The UI host drives desktop apps through UI Automation; it is built for Windows only, from any system. -->
+  <PropertyGroup>
+    <UiHostProject>$(MSBuildThisFileDirectory)../src/NetAnything.UiHost/NetAnything.UiHost.csproj</UiHostProject>
+  </PropertyGroup>
+
   <Target Name="BuildCallHost" AfterTargets="Build">
     <MSBuild Projects="$(CallHostProject)" Targets="Restore" Properties="CallHostRestore=true" />
     <MSBuild Projects="$(CallHostProject)" Targets="Build"
              Properties="TargetFramework=%(CallHostFramework.Identity);Configuration=$(Configuration);OutDir=$(TargetDir)callhost/%(CallHostFramework.Identity)/" />
+    <MSBuild Projects="$(UiHostProject)" Targets="Restore" Properties="UiHostRestore=true" />
+    <MSBuild Projects="$(UiHostProject)" Targets="Build" Properties="Configuration=$(Configuration);OutDir=$(TargetDir)uihost/" />
   </Target>
 
   <Target Name="PublishCallHost" AfterTargets="Publish">
     <ItemGroup>
-      <CallHostFile Include="$(TargetDir)callhost/**/*" />
+      <CallHostFile Include="$(TargetDir)callhost/**/*;$(TargetDir)uihost/**/*" />
     </ItemGroup>
-    <Copy SourceFiles="@(CallHostFile)" DestinationFiles="@(CallHostFile->'$(PublishDir)callhost/%(RecursiveDir)%(Filename)%(Extension)')" />
+    <Copy SourceFiles="@(CallHostFile)" DestinationFiles="@(CallHostFile->'$(PublishDir)$([MSBuild]::MakeRelative($(TargetDir), %(FullPath)))')" />
   </Target>
 
 </Project>

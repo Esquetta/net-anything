@@ -37,4 +37,15 @@
              Condition="'%(CallHostFramework.Identity)' != 'net9.0'" />
   </Target>
 
+  <!-- The desktop app the tests drive, built for .NET 8 and .NET 10 into fixture-desktop/<tf>/. -->
+  <ItemGroup>
+    <FixtureDesktopFramework Include="net8.0-windows;net10.0-windows" />
+  </ItemGroup>
+
+  <Target Name="BuildFixtureDesktop" AfterTargets="Build">
+    <MSBuild Projects="../NetAnything.FixtureDesktop/NetAnything.FixtureDesktop.csproj" Targets="Restore" Properties="FixtureDesktopRestore=true" />
+    <MSBuild Projects="../NetAnything.FixtureDesktop/NetAnything.FixtureDesktop.csproj" Targets="Build"
+             Properties="TargetFramework=%(FixtureDesktopFramework.Identity);Configuration=$(Configuration);OutDir=$(TargetDir)fixture-desktop/%(FixtureDesktopFramework.Identity)/" />
+  </Target>
+
 </Project>

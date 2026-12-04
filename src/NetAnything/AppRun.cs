@@ -50,6 +50,11 @@ public static partial class AppRun
             return await RunLibraryAsync(workspace, config, appEnvironment, storedAnswers, changedApp);
         }
 
+        if (config.IsDesktop)
+        {
+            return await RunDesktopAsync(workspace, config, appEnvironment, storedAnswers);
+        }
+
         var requests = workspace.Requests;
         var databases = new Databases(config, appEnvironment, workspace.RepoDirectory);
         RequireNothingListening(config);

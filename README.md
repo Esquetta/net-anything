@@ -4,7 +4,7 @@ Record how an app behaves, let your coding agent upgrade it, and gate on identic
 
 Upgrade tooling stops at "it builds and the tests pass". `net-anything` records what the running app answered before the upgrade and refuses the upgrade until it answers the same way afterwards. It is a tool your agent drives; it never calls a model itself.
 
-Status: early, not yet on NuGet. It covers the HTTP responses of an app, the runs of a console program, what a worker service does after each trigger, or calls into a library, with what each step leaves in its database or files and the calls it makes to other HTTP services. It has been tried on an ASP.NET Core upgrade from .NET 8 to .NET 10, on one ASP.NET MVC 5 app ported to ASP.NET Core, and on a Web Forms app and a WCF service gated against themselves. See [docs/STATUS.md](https://github.com/Esquetta/net-anything/blob/main/docs/STATUS.md) for what is verified and what is not.
+Status: early, not yet on NuGet. It covers the HTTP responses of an app, the runs of a console program, what a worker service does after each trigger, calls into a library, or the windows of a desktop app, with what each step leaves in its database or files and the calls it makes to other HTTP services. It has been tried on an ASP.NET Core upgrade from .NET 8 to .NET 10, on one ASP.NET MVC 5 app ported to ASP.NET Core, and on a Web Forms app and a WCF service gated against themselves. See [docs/STATUS.md](https://github.com/Esquetta/net-anything/blob/main/docs/STATUS.md) for what is verified and what is not.
 
 `record` and `gate` start your app and send it real requests. Run them on a copy, against a test database.
 
@@ -204,6 +204,37 @@ A class library has no program of its own; its behaviour is what its public API 
 - Compared per call: the result as indented JSON (public properties and fields; the first 1000 items of a sequence, then the count and a hash of the rest), `out` and `ref` values, the type of an exception (not its message), and what the call printed. A result that cannot be written as JSON fails the step. Files, databases and calls to other services are compared as for console programs.
 - The culture is invariant unless a step sets `culture`. Steps share one process: static state and saved objects carry over.
 - A dependency the host cannot load fails the step. Packages are found through the library's `deps.json` in your NuGet folder; ASP.NET Core and Windows Desktop come from the installed runtime.
+
+### Desktop apps
+
+A WinForms or WPF app (or anything else with Windows UI Automation, including .NET Framework apps) is driven through its windows. Each step is one action; its result is the app's window tree afterwards:
+
+```json
+{
+  "kind": "desktop",
+  "start": { "command": "src/Shop/bin/Release/net8.0-windows/Shop.exe" },
+  "startAfter": { "command": "src/Shop/bin/Release/net10.0-windows/Shop.exe" },
+  "readyWindow": "^Shop$",
+  "files": ["out/"]
+}
+```
+
+```json
+[
+  { "id": "name", "type": "NameBox", "text": "Mug" },
+  { "id": "add", "click": "AddButton" },
+  { "id": "gift", "check": "GiftCheck" },
+  { "id": "size", "select": "SizeBox", "item": "Large" },
+  { "id": "save", "menu": "File>Save" },
+  { "id": "clear", "click": "ClearButton" },
+  { "id": "confirm", "name": "Yes", "controlType": "Button", "window": "Confirm" }
+]
+```
+
+- Actions: `click`, `type` (with `text`), `select` (with `item`), `check`, `uncheck`, `key` (`"Enter"`, `"Ctrl+S"`), `menu` (`"File>Save"`), `close`. The element is found by its automation id (a WinForms control's `Name`, a WPF `x:Name` or `AutomationProperties.AutomationId`), or by `name` and `controlType`, in the window named by `window` (a pattern for its title), otherwise in a dialog the app has open, otherwise in its main window.
+- After an action the step is done when the windows, and any databases, files and calls to stand-ins, stop changing for `quietMilliseconds` (default 1000), or when an element with the automation id `waitFor` shows.
+- Compared per step: one line per element of the app's windows, with its type, automation id, name, value and state (checked, selected, expanded, disabled), and the rows of lists and tables. No pixels, positions or sizes. At the end the main window is asked to close; what the app does then (a "save changes?" question) is the step `(end)`.
+- It needs an interactive Windows session. Clicks, typing into fields and combo boxes go through UI Automation and window messages and leave your own window alone; `menu`, `key` and other drop-down lists bring the app to the front for a moment and then give the front back. Set `NETANYTHING_SCREEN` (for example `2`) to have the app's windows put on another screen than the one you work on. Typing while a desktop gate runs can still reach the app in those moments.
 
 ### When the changed app starts differently
 

@@ -31,17 +31,24 @@ public sealed record Config(
     int StepTimeoutSeconds = 60,
     StartConfig? Build = null,
     string ReadyLog = "Application started.",
-    int QuietMilliseconds = 2000,
+    int? QuietMilliseconds = null,
     string? CompareLog = null,
     string? Assembly = null,
     string? AssemblyAfter = null,
     string? Runtime = null,
-    string? RuntimeAfter = null)
+    string? RuntimeAfter = null,
+    string? ReadyWindow = null)
 {
     public const string Http = "http";
     public const string Console = "console";
     public const string Worker = "worker";
     public const string Library = "library";
+    public const string Desktop = "desktop";
+
+    public bool IsDesktop => Kind == Desktop;
+
+    /// <summary>How long nothing may change before a step counts as done: 2 s for a worker, 1 s for a desktop app.</summary>
+    public int Quiet => QuietMilliseconds ?? (IsDesktop ? 1000 : 2000);
 
     public bool IsLibrary => Kind == Library;
 
@@ -70,8 +77,28 @@ public sealed record RequestStep(
     string? On = null,
     string? Save = null,
     string[]? Signature = null,
-    string? Culture = null)
+    string? Culture = null,
+    string? Click = null,
+    string? Type = null,
+    string? Text = null,
+    string? Select = null,
+    string? Item = null,
+    string? Check = null,
+    string? Uncheck = null,
+    string? Key = null,
+    string? Menu = null,
+    bool? Close = null,
+    string? Window = null,
+    string? Name = null,
+    string? ControlType = null,
+    string? WaitFor = null)
 {
+    /// <summary>How many desktop actions the step names; a step of a desktop app is exactly one.</summary>
+    public int UiActions => new object?[] { Click, Type, Select, Check, Uncheck, Key, Menu, Close == true ? true : null }.Count(action => action is not null)
+        + (Click is null && Type is null && Select is null && Check is null && Uncheck is null && (Name is not null || ControlType is not null) ? 1 : 0);
+
+    public bool HasUiParts => UiActions > 0 || Text is not null || Item is not null || Window is not null || WaitFor is not null || Close is not null;
+
     /// <summary>A console run's arguments, which are text.</summary>
     public string[] ArgStrings => [.. (Args ?? []).Select(arg => arg.ValueKind == System.Text.Json.JsonValueKind.String
         ? arg.GetString()!
@@ -138,9 +165,9 @@ public sealed class Workspace(string repoDirectory)
         get
         {
             var config = Read<Config>("config.json");
-            if (config.Kind is not (Config.Http or Config.Console or Config.Worker or Config.Library))
+            if (config.Kind is not (Config.Http or Config.Console or Config.Worker or Config.Library or Config.Desktop))
             {
-                throw new ToolException($"{FolderName}/config.json has kind '{config.Kind}'; it can be '{Config.Http}', '{Config.Console}', '{Config.Worker}' or '{Config.Library}'.");
+                throw new ToolException($"{FolderName}/config.json has kind '{config.Kind}'; it can be '{Config.Http}', '{Config.Console}', '{Config.Worker}', '{Config.Library}' or '{Config.Desktop}'.");
             }
 
             // A library has no start command and no address: the tool calls into the assembly the build produced.
@@ -174,9 +201,24 @@ public sealed class Workspace(string repoDirectory)
                 throw new ToolException($"{FolderName}/config.json has files or a build command, which are for console programs and workers.");
             }
 
-            if (!config.IsWorker && (config.CompareLog is not null || config.QuietMilliseconds != 2000 || config.ReadyLog != "Application started."))
+            if (!config.IsWorker && (config.CompareLog is not null || config.ReadyLog != "Application started."))
             {
-                throw new ToolException($"{FolderName}/config.json has readyLog, quietMilliseconds or compareLog, which are for workers only.");
+                throw new ToolException($"{FolderName}/config.json has readyLog or compareLog, which are for workers only.");
+            }
+
+            if (!(config.IsWorker || config.IsDesktop) && config.QuietMilliseconds is not null)
+            {
+                throw new ToolException($"{FolderName}/config.json has quietMilliseconds, which is for workers and desktop apps only.");
+            }
+
+            if (!config.IsDesktop && config.ReadyWindow is not null)
+            {
+                throw new ToolException($"{FolderName}/config.json has readyWindow, which is for desktop apps only.");
+            }
+
+            if (config.IsDesktop && config.BaseUrl is not null)
+            {
+                throw new ToolException($"{FolderName}/config.json has a baseUrl, but a desktop app is driven through its windows.");
             }
 
             // A worker's steps are compared by what it changes. With nothing to look at, every gate would pass.
@@ -235,6 +277,15 @@ public sealed class Workspace(string repoDirectory)
                         "a step of a library is one call: new (a constructor) or call (a method or property), with on to call it on a saved object",
                     Config.Library when HasRequestParts(step) || step.Run is not null || step.WaitForLog is not null || step.Stdin is not null || step.Environment is not null || step.Capture is not null =>
                         "a step of a library has new or call, on, args, save, signature and culture, nothing else",
+                    Config.Desktop when step.UiActions != 1 =>
+                        "a step of a desktop app is one action: click, type, select, check, uncheck, key, menu or close",
+                    Config.Desktop when (step.Type is not null && step.Text is null) || (step.Select is not null && step.Item is null) =>
+                        "type needs a text and select an item",
+                    Config.Desktop when HasRequestParts(step) || HasCallParts(step) || step.Run is not null || step.Args is not null
+                        || step.Stdin is not null || step.Environment is not null || step.Capture is not null || step.WaitForLog is not null =>
+                        "a step of a desktop app has its action, the element (by automation id, name or controlType), window, text, item and waitFor, nothing else",
+                    not Config.Desktop when step.HasUiParts =>
+                        "click, type, select, check, uncheck, key, menu, close, window, name, controlType and waitFor are for steps of a desktop app",
                     not Config.Library when HasCallParts(step) =>
                         "new, call, on, save, signature and culture are for steps of a library",
                     Config.Console when HasRequestParts(step) || step.Run is not null || step.WaitForLog is not null =>

@@ -1,0 +1,686 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using FlaUI.Core.AutomationElements;
+using FlaUI.Core.Definitions;
+using FlaUI.Core.Input;
+using FlaUI.Core.WindowsAPI;
+using FlaUI.UIA3;
+
+namespace NetAnything.UiHost;
+
+/// <summary>One request from the tool.</summary>
+internal sealed record Request(
+    string Op,
+    int Pid = 0,
+    string? Window = null,
+    double TimeoutSeconds = 30,
+    string? Click = null,
+    string? Type = null,
+    string? Text = null,
+    string? Select = null,
+    string? Item = null,
+    string? Check = null,
+    string? Uncheck = null,
+    string? Key = null,
+    string? Menu = null,
+    bool Close = false,
+    string? Name = null,
+    string? ControlType = null,
+    int MaxDepth = 12,
+    int? Screen = null);
+
+internal sealed record Reply(bool Ok, string[]? Lines = null, string? Error = null);
+
+/// <summary>Finds the app's windows, acts on their elements, and writes their element tree as comparable lines.</summary>
+internal sealed class Driver : IDisposable
+{
+    private readonly UIA3Automation _automation = new();
+
+    // The window in front when the host started, before the app did: a new app takes the front, and it is given back.
+    private readonly IntPtr _frontBefore = GetForegroundWindow();
+    private int _root;
+    private Regex _main = new(".*");
+    private System.Windows.Forms.Screen? _screen;
+
+    public void Dispose() => _automation.Dispose();
+
+    public Reply Handle(Request request)
+    {
+        try
+        {
+            return request.Op switch
+            {
+                "attach" => Attach(request),
+                "snapshot" => new Reply(true, [.. Snapshot(request.MaxDepth)]),
+                "act" => Act(request),
+                "close" => CloseAll(),
+                _ => new Reply(false, Error: $"unknown operation '{request.Op}'"),
+            };
+        }
+        catch (UiException problem)
+        {
+            return new Reply(false, Error: problem.Message);
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or TimeoutException or InvalidOperationException
+            or FlaUI.Core.Exceptions.ElementNotAvailableException or FlaUI.Core.Exceptions.PatternNotSupportedException)
+        {
+            return new Reply(false, Error: $"{error.GetType().Name}: {error.Message}");
+        }
+    }
+
+    /// <summary>Waits until the started process, or one below it, shows a window whose title matches.</summary>
+    private Reply Attach(Request request)
+    {
+        _root = request.Pid;
+        var title = _main = new Regex(request.Window ?? ".*");
+        var screens = System.Windows.Forms.Screen.AllScreens;
+        if (request.Screen is { } screen)
+        {
+            _screen = screen >= 1 && screen <= screens.Length
+                ? screens[screen - 1]
+                : throw new UiException($"there is no screen {screen}; this machine has {screens.Length}");
+        }
+
+        var deadline = DateTime.UtcNow.AddSeconds(request.TimeoutSeconds);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (Windows().Any(window => title.IsMatch(Read(() => window.Name) ?? "")))
+            {
+                MoveToScreen();
+                // What is typed on this machine goes to the window that was being used, not into the app.
+                if (_frontBefore != IntPtr.Zero)
+                {
+                    ToFront(_frontBefore);
+                }
+
+                return new Reply(true);
+            }
+
+            Thread.Sleep(200);
+        }
+
+        return new Reply(false, Error: $"no window{(request.Window is null ? "" : $" titled like '{request.Window}'")} appeared within {request.TimeoutSeconds} seconds");
+    }
+
+    // The app's top-level windows, in a stable order: by title, then by the order the desktop gives.
+    private List<AutomationElement> Windows()
+    {
+        var tree = ProcessTree.Of(_root);
+        return [.. (Read(() => _automation.GetDesktop().FindAllChildren()) ?? [])
+            .Where(window => tree.Contains(Read(() => window.Properties.ProcessId.ValueOrDefault)))
+            .OrderBy(window => Read(() => window.Name) ?? "", StringComparer.Ordinal)];
+    }
+
+    private List<string> Snapshot(int maxDepth)
+    {
+        var lines = new List<string>();
+        foreach (var window in Windows())
+        {
+            Describe(window, 0, maxDepth, lines);
+        }
+
+        return lines;
+    }
+
+    // Children whose order is data: rows of a list or table, items of a menu or a tree, tabs.
+    private static readonly HashSet<ControlType> Ordered =
+        [ControlType.List, ControlType.ComboBox, ControlType.DataGrid, ControlType.Table, ControlType.Tree, ControlType.TreeItem,
+         ControlType.Menu, ControlType.MenuBar, ControlType.MenuItem, ControlType.Tab, ControlType.ToolBar, ControlType.StatusBar];
+
+    // One line per element: what a user sees and can change; never handles, runtime ids, positions or sizes. Other
+    // children are sorted: WinForms reports a window's controls in z-order, which changes with focus.
+    private static void Describe(AutomationElement element, int depth, int maxDepth, List<string> lines)
+    {
+        var type = Read(() => element.Properties.ControlType.ValueOrDefault);
+        // The title bar and its buttons are drawn by Windows, the same for every app.
+        if (type == FlaUI.Core.Definitions.ControlType.TitleBar)
+        {
+            return;
+        }
+
+        var line = new StringBuilder(new string(' ', depth * 2)).Append(type.ToString().ToLowerInvariant());
+        var id = Read(() => element.Properties.AutomationId.ValueOrDefault);
+        if (!string.IsNullOrEmpty(id) && !int.TryParse(id, out _))
+        {
+            // WinForms gives unnamed controls their window handle as an id; that changes on every run.
+            line.Append(" #").Append(id);
+        }
+
+        var name = Read(() => element.Properties.Name.ValueOrDefault);
+        if (!string.IsNullOrEmpty(name))
+        {
+            line.Append(" \"").Append(name).Append('"');
+        }
+
+        var patterns = element.Patterns;
+        if (Read(() => patterns.Value.PatternOrDefault?.Value.ValueOrDefault) is { } value && value != name)
+        {
+            line.Append(" value=\"").Append(value).Append('"');
+        }
+
+        if (Read(() => patterns.Toggle.PatternOrDefault?.ToggleState.ValueOrDefault) is { } toggle)
+        {
+            line.Append(' ').Append(toggle switch { ToggleState.On => "[checked]", ToggleState.Off => "[unchecked]", _ => "[indeterminate]" });
+        }
+
+        if (Read(() => patterns.SelectionItem.PatternOrDefault?.IsSelected.ValueOrDefault) == true)
+        {
+            line.Append(" [selected]");
+        }
+
+        if (Read(() => patterns.ExpandCollapse.PatternOrDefault?.ExpandCollapseState.ValueOrDefault) is { } expand and not ExpandCollapseState.LeafNode)
+        {
+            line.Append(expand == ExpandCollapseState.Expanded ? " [expanded]" : " [collapsed]");
+        }
+
+        if (Read(() => element.Properties.IsEnabled.ValueOrDefault) == false)
+        {
+            line.Append(" [disabled]");
+        }
+
+        lines.Add(line.ToString());
+        if (depth >= maxDepth)
+        {
+            return;
+        }
+
+        var children = (Read(() => element.FindAllChildren()) ?? []).Select(child =>
+        {
+            var subtree = new List<string>();
+            Describe(child, depth + 1, maxDepth, subtree);
+            return subtree;
+        }).Where(subtree => subtree.Count > 0);
+        if (!Ordered.Contains(type))
+        {
+            children = children.OrderBy(subtree => string.Join('\n', subtree), StringComparer.Ordinal);
+        }
+
+        foreach (var subtree in children.ToList())
+        {
+            lines.AddRange(subtree);
+        }
+    }
+
+    // Positions are never compared, so the app's windows can be put on another screen than the one being worked on.
+    private void MoveToScreen()
+    {
+        if (_screen is null)
+        {
+            return;
+        }
+
+        var area = _screen.WorkingArea;
+        foreach (var window in Windows())
+        {
+            var handle = Read(() => window.Properties.NativeWindowHandle.ValueOrDefault);
+            var bounds = Read(() => window.BoundingRectangle);
+            if (handle != IntPtr.Zero && !area.Contains(new System.Drawing.Point(bounds.X + 1, bounds.Y + 1)))
+            {
+                SetWindowPos(handle, IntPtr.Zero, area.X + 40, area.Y + 40, 0, 0, NoSize | NoZOrder | NoActivate);
+            }
+        }
+    }
+
+    // Brings the app to the front for an action that needs it, then gives the front back to whatever had it. Windows
+    // lets a background process take the front only while attached to the input of the one in front.
+    private static T InFront<T>(AutomationElement window, Func<T> action)
+    {
+        var before = GetForegroundWindow();
+        try
+        {
+            var handle = Read(() => window.Properties.NativeWindowHandle.ValueOrDefault);
+            if (handle != IntPtr.Zero)
+            {
+                ToFront(handle);
+            }
+            else
+            {
+                Read(() => { window.Focus(); return true; });
+            }
+
+            return action();
+        }
+        finally
+        {
+            if (before != IntPtr.Zero)
+            {
+                ToFront(before);
+            }
+        }
+    }
+
+    private static void ToFront(IntPtr window)
+    {
+        for (var attempt = 0; attempt < 5 && GetForegroundWindow() != window; attempt++)
+        {
+            var current = GetCurrentThreadId();
+            var front = GetWindowThreadProcessId(GetForegroundWindow(), out _);
+            var attached = front != current && AttachThreadInput(current, front, true);
+            try
+            {
+                // A key event from this process lifts Windows' lock on who may take the front; Alt alone does nothing.
+                keybd_event(AltKey, 0, 0, UIntPtr.Zero);
+                keybd_event(AltKey, 0, KeyUp, UIntPtr.Zero);
+                BringWindowToTop(window);
+                SetForegroundWindow(window);
+            }
+            finally
+            {
+                if (attached)
+                {
+                    AttachThreadInput(current, front, false);
+                }
+            }
+
+            Thread.Sleep(100);
+        }
+    }
+
+    private const byte AltKey = 0x12;
+    private const uint KeyUp = 0x0002;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+
+    // A native combo box (WinForms, Win32) is set through its own messages, as if the user had picked the item, with
+    // no drop-down to open and nothing brought to the front.
+    private static bool SelectInNativeComboBox(AutomationElement element, string item)
+    {
+        var handle = Read(() => element.Properties.NativeWindowHandle.ValueOrDefault);
+        if (handle == IntPtr.Zero || Read(() => element.Properties.ControlType.ValueOrDefault) != ControlType.ComboBox)
+        {
+            return false;
+        }
+
+        var index = SendMessage(handle, ComboFindExact, new IntPtr(-1), item);
+        if (index.ToInt64() < 0)
+        {
+            throw new UiException($"no item \"{item}\" in the element");
+        }
+
+        SendMessage(handle, ComboSetSelection, index, IntPtr.Zero);
+        // The owner hears of the change the way it would from a user: CBN_SELCHANGE in a WM_COMMAND.
+        var id = GetDlgCtrlID(handle);
+        SendMessage(GetParent(handle), Command, new IntPtr((ComboSelectionChanged << 16) | (id & 0xFFFF)), handle);
+        return true;
+    }
+
+    private Reply Act(Request request)
+    {
+        try
+        {
+            return ActOnce(request);
+        }
+        finally
+        {
+            // A window the action opened (a dialog) goes to the same screen.
+            MoveToScreen();
+        }
+    }
+
+    private Reply ActOnce(Request request)
+    {
+        var window = Window(request.Window);
+        if (request.Key is not null)
+        {
+            // Keys go to the window in front; only for them, and for drop-down lists, is the app brought there. Every
+            // other action goes through UI Automation patterns or a posted message and leaves the front alone.
+            return InFront(window, () =>
+            {
+                PressKeys(request.Key);
+                return new Reply(true);
+            });
+        }
+
+        if (request.Menu is not null)
+        {
+            // A drop-down menu closes too when its window is not in front.
+            return InFront(window, () =>
+            {
+                OpenMenu(request.Menu, window);
+                return new Reply(true);
+            });
+        }
+
+        if (request.Close)
+        {
+            window.Patterns.Window.Pattern.Close();
+            return new Reply(true);
+        }
+
+        var target = request.Click ?? request.Type ?? request.Select ?? request.Check ?? request.Uncheck;
+        var element = Find(window, target, request.Name, request.ControlType)
+            ?? throw new UiException($"no element {Describe(target, request.Name, request.ControlType)} in window '{Read(() => window.Name)}'");
+        if (request.Click is not null || (target is null && request.Type is null && request.Select is null && request.Check is null && request.Uncheck is null))
+        {
+            Click(element);
+        }
+        else if (request.Type is not null)
+        {
+            element.Patterns.Value.PatternOrDefault?.SetValue(request.Text ?? "");
+            if (element.Patterns.Value.PatternOrDefault is null)
+            {
+                element.Focus();
+                Keyboard.Type(request.Text ?? "");
+            }
+        }
+        else if (request.Select is not null)
+        {
+            var item = request.Item ?? throw new UiException("select needs an item");
+            if (!SelectInNativeComboBox(element, item))
+            {
+                // Any other drop-down list closes when its window is not in front.
+                InFront(window, () =>
+                {
+                    SelectItem(element, item);
+                    return true;
+                });
+            }
+        }
+        else
+        {
+            var wanted = request.Check is not null ? ToggleState.On : ToggleState.Off;
+            var toggle = element.Patterns.Toggle.PatternOrDefault ?? throw new UiException("the element cannot be checked or unchecked");
+            for (var attempt = 0; attempt < 3 && toggle.ToggleState.Value != wanted; attempt++)
+            {
+                toggle.Toggle();
+            }
+        }
+
+        return new Reply(true);
+    }
+
+    // The window a step acts in: the one it names; otherwise a dialog the app has open, otherwise its main window.
+    // Waits a moment for it, since a window a click opens may still be on its way.
+    private AutomationElement Window(string? title)
+    {
+        var pattern = title is null ? null : new Regex(title);
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            // A dialog the app owns is a window inside its owner's, not one of its own on the desktop.
+            var windows = Windows()
+                .SelectMany(window => (Read(() => window.FindAllDescendants(_automation.ConditionFactory.ByControlType(ControlType.Window))) ?? []).Append(window))
+                .Where(window => Read(() => window.Patterns.Window.PatternOrDefault) is not null).ToList();
+            var found = pattern is not null
+                ? windows.FirstOrDefault(window => pattern.IsMatch(Read(() => window.Name) ?? ""))
+                : windows.FirstOrDefault(window => Read(() => window.Patterns.Window.PatternOrDefault?.IsModal.ValueOrDefault) == true)
+                    ?? windows.FirstOrDefault(window => _main.IsMatch(Read(() => window.Name) ?? ""))
+                    ?? windows.FirstOrDefault();
+            if (found is not null)
+            {
+                return found;
+            }
+
+            Thread.Sleep(100);
+        }
+
+        throw new UiException(title is null ? "the app has no window open" : $"no window titled like '{title}'");
+    }
+
+    // In the step's window first, then in the app's other windows: a combo box's list or a menu can be a window of its own.
+    private AutomationElement? Find(AutomationElement window, string? automationId, string? name, string? controlType) =>
+        FindIn(window, automationId, name, controlType)
+        ?? Windows().Where(other => !other.Equals(window)).Select(other => FindIn(other, automationId, name, controlType)).FirstOrDefault(found => found is not null);
+
+    private AutomationElement? FindIn(AutomationElement window, string? automationId, string? name, string? controlType)
+    {
+        var conditions = _automation.ConditionFactory;
+        FlaUI.Core.Conditions.ConditionBase? condition = null;
+        if (!string.IsNullOrEmpty(automationId))
+        {
+            condition = conditions.ByAutomationId(automationId);
+        }
+
+        if (name is not null)
+        {
+            condition = condition is null ? conditions.ByName(name) : condition.And(conditions.ByName(name));
+        }
+
+        if (controlType is not null)
+        {
+            var type = Enum.TryParse<ControlType>(controlType, ignoreCase: true, out var parsed) ? parsed : throw new UiException($"no control type '{controlType}'");
+            condition = condition is null ? conditions.ByControlType(type) : condition.And(conditions.ByControlType(type));
+        }
+
+        return condition is null ? null : Read(() => window.FindFirstDescendant(condition));
+    }
+
+    private static string Describe(string? automationId, string? name, string? controlType) =>
+        string.Join(" ", new[] { automationId is null ? null : $"#{automationId}", name is null ? null : $"\"{name}\"", controlType }.OfType<string>());
+
+    // Invoke where the control offers it, so that no mouse movement or screen position is involved. Invoking a button
+    // that opens a modal dialog does not return until the dialog closes, so it runs apart and is not waited for long:
+    // the tool then waits for the windows to settle, dialog included.
+    private static void Click(AutomationElement element)
+    {
+        // A button with a window of its own (WinForms, Win32) gets the click as a posted message, which returns at
+        // once: UI Automation's invoke runs the click inside the app and blocks it while a dialog it opens is up.
+        var handle = Read(() => element.Properties.NativeWindowHandle.ValueOrDefault);
+        if (handle != IntPtr.Zero && Read(() => element.Properties.ControlType.ValueOrDefault) == FlaUI.Core.Definitions.ControlType.Button)
+        {
+            PostMessage(handle, ButtonClick, IntPtr.Zero, IntPtr.Zero);
+        }
+        else if (element.Patterns.Invoke.PatternOrDefault is { } invoke)
+        {
+            var invoking = Task.Run(invoke.Invoke);
+            if (invoking.Wait(TimeSpan.FromSeconds(1)) && invoking.Exception is { } failed)
+            {
+                throw failed.InnerException ?? failed;
+            }
+        }
+        else if (element.Patterns.Toggle.PatternOrDefault is { } toggle)
+        {
+            toggle.Toggle();
+        }
+        else if (element.Patterns.SelectionItem.PatternOrDefault is { } item)
+        {
+            item.Select();
+        }
+        else
+        {
+            element.Click();
+        }
+    }
+
+    private void SelectItem(AutomationElement element, string item)
+    {
+        var expand = element.Patterns.ExpandCollapse.PatternOrDefault;
+        expand?.Expand();
+        AutomationElement? found = null;
+        for (var attempt = 0; attempt < 20 && found is null; attempt++)
+        {
+            Thread.Sleep(100);
+            // The open list is inside the element, or a window of its own.
+            found = Read(() => element.FindFirstDescendant(_automation.ConditionFactory.ByName(item)))
+                ?? Windows().Select(window => Read(() => window.FindFirstDescendant(_automation.ConditionFactory.ByName(item).And(_automation.ConditionFactory.ByControlType(ControlType.ListItem)))))
+                    .FirstOrDefault(candidate => candidate is not null);
+        }
+
+        if (found is null)
+        {
+            throw new UiException($"no item \"{item}\" in the element");
+        }
+        if (found.Patterns.SelectionItem.PatternOrDefault is { } selection)
+        {
+            selection.Select();
+        }
+        else
+        {
+            Click(found);
+        }
+
+        if (expand is not null && expand.ExpandCollapseState.ValueOrDefault == ExpandCollapseState.Expanded)
+        {
+            expand.Collapse();
+        }
+    }
+
+    // "File>Save": each part is a menu item, opened in turn; the last one is clicked.
+    private void OpenMenu(string path, AutomationElement window)
+    {
+        var parts = path.Split('>', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        AutomationElement scope = window;
+        for (var index = 0; index < parts.Length; index++)
+        {
+            var condition = _automation.ConditionFactory.ByName(parts[index]).And(_automation.ConditionFactory.ByControlType(ControlType.MenuItem));
+            // A drop-down menu can be a window of its own, and it takes a moment to open; look in all of the app's windows.
+            AutomationElement? item = null;
+            for (var attempt = 0; attempt < 20 && item is null; attempt++)
+            {
+                var current = scope;
+                item = Read(() => current.FindFirstDescendant(condition))
+                    ?? Windows().Select(candidate => Read(() => candidate.FindFirstDescendant(condition))).FirstOrDefault(found => found is not null);
+                if (item is null)
+                {
+                    // A drop-down that was still closing when it was opened closes again: open it once more.
+                    if (current.Patterns.ExpandCollapse.PatternOrDefault is { } parent
+                        && Read(() => parent.ExpandCollapseState.ValueOrDefault) != ExpandCollapseState.Expanded)
+                    {
+                        Read(() => { parent.Expand(); return true; });
+                    }
+
+                    Thread.Sleep(100);
+                }
+            }
+
+            if (item is null)
+            {
+                throw new UiException($"no menu item \"{parts[index]}\"");
+            }
+            if (index == parts.Length - 1)
+            {
+                Click(item);
+            }
+            else
+            {
+                if (item.Patterns.ExpandCollapse.PatternOrDefault is { } expand)
+                {
+                    // Left open by an earlier step, or still closing: start from closed.
+                    if (Read(() => expand.ExpandCollapseState.ValueOrDefault) == ExpandCollapseState.Expanded)
+                    {
+                        expand.Collapse();
+                        Thread.Sleep(150);
+                    }
+
+                    expand.Expand();
+                }
+                else
+                {
+                    Click(item);
+                }
+
+                Thread.Sleep(150);
+                scope = item;
+            }
+        }
+    }
+
+    private static void PressKeys(string keys)
+    {
+        var parts = keys.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        var codes = parts.Select(KeyCode).ToArray();
+        if (codes.Length == 1)
+        {
+            Keyboard.Type(codes[0]);
+        }
+        else
+        {
+            Keyboard.TypeSimultaneously(codes);
+        }
+    }
+
+    private static VirtualKeyShort KeyCode(string key) => key.ToUpperInvariant() switch
+    {
+        "CTRL" or "CONTROL" => VirtualKeyShort.CONTROL,
+        "SHIFT" => VirtualKeyShort.SHIFT,
+        "ALT" => VirtualKeyShort.ALT,
+        "ENTER" or "RETURN" => VirtualKeyShort.RETURN,
+        "ESC" or "ESCAPE" => VirtualKeyShort.ESCAPE,
+        "TAB" => VirtualKeyShort.TAB,
+        "SPACE" => VirtualKeyShort.SPACE,
+        "DELETE" or "DEL" => VirtualKeyShort.DELETE,
+        "BACKSPACE" => VirtualKeyShort.BACK,
+        "UP" => VirtualKeyShort.UP,
+        "DOWN" => VirtualKeyShort.DOWN,
+        "LEFT" => VirtualKeyShort.LEFT,
+        "RIGHT" => VirtualKeyShort.RIGHT,
+        "HOME" => VirtualKeyShort.HOME,
+        "END" => VirtualKeyShort.END,
+        var single when single.Length == 1 && char.IsLetter(single[0]) => Enum.Parse<VirtualKeyShort>("KEY_" + single),
+        var single when single.Length == 1 && char.IsDigit(single[0]) => Enum.Parse<VirtualKeyShort>("KEY_" + single),
+        var function when function.StartsWith('F') && int.TryParse(function[1..], out var number) && number is >= 1 and <= 12 => Enum.Parse<VirtualKeyShort>(function),
+        _ => throw new UiException($"no key '{key}'"),
+    };
+
+    private Reply CloseAll()
+    {
+        foreach (var window in Windows())
+        {
+            Read(() => { window.Patterns.Window.PatternOrDefault?.Close(); return true; });
+        }
+
+        return new Reply(true);
+    }
+
+    private const uint ButtonClick = 0x00F5;
+    private const uint NoSize = 0x0001;
+    private const uint NoZOrder = 0x0004;
+    private const uint NoActivate = 0x0010;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+
+    private const uint ComboFindExact = 0x0158;
+    private const uint ComboSetSelection = 0x014E;
+    private const uint Command = 0x0111;
+    private const int ComboSelectionChanged = 1;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, string lParam);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int GetDlgCtrlID(IntPtr window);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetParent(IntPtr window);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr window);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint attach, uint to, bool doAttach);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr window);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
+    // UI Automation reads can fail while the app changes under them; a failed read is treated as no value.
+    private static T? Read<T>(Func<T> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or FlaUI.Core.Exceptions.ElementNotAvailableException
+            or FlaUI.Core.Exceptions.PropertyNotSupportedException or FlaUI.Core.Exceptions.PatternNotSupportedException or InvalidOperationException)
+        {
+            return default;
+        }
+    }
+}
+
+internal sealed class UiException(string message) : Exception(message);

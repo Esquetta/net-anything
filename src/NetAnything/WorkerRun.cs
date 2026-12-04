@@ -318,7 +318,7 @@ public static partial class AppRun
                     last = now;
                     quietSince = DateTime.UtcNow;
                 }
-                else if ((DateTime.UtcNow - quietSince).TotalMilliseconds >= config.QuietMilliseconds)
+                else if ((DateTime.UtcNow - quietSince).TotalMilliseconds >= config.Quiet)
                 {
                     return true;
                 }

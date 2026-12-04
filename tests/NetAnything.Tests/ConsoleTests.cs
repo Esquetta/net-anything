@@ -225,7 +225,7 @@ public class ConsoleTests
     [InlineData("""{ "kind": "console", "start": { "command": "dotnet" } }""", """[ { "id": "a", "method": "GET", "path": "/" } ]""", "method")]
     [InlineData("""{ "start": { "command": "dotnet" }, "baseUrl": "http://127.0.0.1:5106", "build": { "command": "dotnet" } }""", """[ { "id": "a", "method": "GET", "path": "/" } ]""", "build")]
     [InlineData("""{ "start": { "command": "dotnet" }, "baseUrl": "http://127.0.0.1:5106" }""", """[ { "id": "a", "args": ["x"] } ]""", "args")]
-    [InlineData("""{ "kind": "desktop", "start": { "command": "dotnet" } }""", """[ { "id": "a", "args": ["x"] } ]""", "kind")]
+    [InlineData("""{ "kind": "mobile", "start": { "command": "dotnet" } }""", """[ { "id": "a", "args": ["x"] } ]""", "kind")]
     [InlineData("""{ "kind": "console", "start": { "command": "dotnet" }, "files": ["../elsewhere"] }""", """[ { "id": "a", "args": ["x"] } ]""", "files")]
     [InlineData("""{ "kind": "console", "start": { "command": "dotnet" }, "files": ["."] }""", """[ { "id": "a", "args": ["x"] } ]""", "files")]
     public async Task Record_refuses_a_config_or_step_of_the_wrong_kind(string config, string requests, string named)
