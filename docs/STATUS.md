@@ -197,4 +197,4 @@ Last updated: 2026-11-30.
 - **Dates in other cultures** (for example `30.11.2026 20:16:22`) have no catalogue rule; `record` reports them as unexplained.
 - **A process that survives the kill** and keeps the output pipes open can hang the tool.
 - **`selftest`** counts any refusal as correct; it does not check the reason.
-- **Not published** to NuGet.
+- **Published to nuget.org as `net-anything` 0.1.0** on 2026-12-05 by the release workflow (trusted publishing, no stored key). The first run of the workflow failed at the push and published nothing; the fixed workflow was run by hand, so the `v0.1.0` tag is one commit before the commit the package was built from (that commit changes the workflow only). Installing from nuget.org and `selftest` (18/18) were checked on Windows.
