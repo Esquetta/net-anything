@@ -19,10 +19,11 @@ while (input.ReadLine() is { } line)
 {
     var request = JsonSerializer.Deserialize<Request>(line, json)!;
     // An action that hangs (an app that never answers UI Automation) is reported, not waited on forever.
+    Driver.Stage = "";
     var handling = Task.Run(() => driver.Handle(request));
     var reply = handling.Wait(TimeSpan.FromSeconds(request.TimeoutSeconds + 5))
         ? handling.Result
-        : new Reply(false, Error: $"the action did not finish within {request.TimeoutSeconds + 5} seconds");
+        : new Reply(false, Error: $"the action did not finish within {request.TimeoutSeconds + 5} seconds{(Driver.Stage.Length > 0 ? $" (it was {Driver.Stage})" : "")}");
     protocol.WriteLine(mark + JsonSerializer.Serialize(reply, json));
 }
 

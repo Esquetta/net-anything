@@ -156,6 +156,7 @@ Last updated: 2026-11-30.
   - Paths printed with the system's separator (`.\samples` on Windows, `./samples` on Linux) differ between systems.
   - Files are read whole into memory, after every step; very large output folders are slow.
 - **Desktop apps have passed on one WPF app, once** (see Verified), and on the WinForms test app. Not done or not known:
+  - On 2026-12-05 the `select` step of the WinForms test app did not finish within its time in four runs in a row on the development machine, then passed in eighteen runs; the cause was not found. An action that does not finish now says what it was doing (finding the window, finding the element, acting on it, moving the windows).
   - No real WinForms app has been gated; .NET Framework desktop apps have not been driven.
   - The app is started so that it does not take the front. Whenever one of its windows comes to the front outside an action that needs it (a dialog it shows, or a click on it), the front goes back to the window used before; the host's log showed 20 to 40 ms between the two. Keystrokes typed in that moment can still reach the app. In the two full test runs after this was added, with the machine in use, none did.
   - WinForms reports a window's controls in an order that changes with focus, so siblings are sorted, except inside lists, tables, menus, trees and tabs, whose order is compared.

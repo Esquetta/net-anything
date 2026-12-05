@@ -407,13 +407,19 @@ internal sealed class Driver : IDisposable
         finally
         {
             // A window the action opened (a dialog) goes to the same screen.
+            Stage = "moving the app's windows to their screen";
             MoveToScreen();
         }
     }
 
+    /// <summary>What an action is busy with, for the message when it does not finish.</summary>
+    internal static volatile string Stage = "";
+
     private Reply ActOnce(Request request)
     {
+        Stage = "finding the window";
         var window = Window(request.Window);
+        Stage = "acting in the window";
         if (request.Key is not null)
         {
             // Keys go to the window in front; only for them, and for drop-down lists, is the app brought there. Every
@@ -442,8 +448,10 @@ internal sealed class Driver : IDisposable
         }
 
         var target = request.Click ?? request.Type ?? request.Select ?? request.Check ?? request.Uncheck;
+        Stage = "finding the element";
         var element = Find(window, target, request.Name, request.ControlType)
             ?? throw new UiException($"no element {Describe(target, request.Name, request.ControlType)} in window '{Read(() => window.Name)}'");
+        Stage = "acting on the element";
         if (request.Click is not null || (target is null && request.Type is null && request.Select is null && request.Check is null && request.Uncheck is null))
         {
             Click(element, window);
@@ -477,6 +485,7 @@ internal sealed class Driver : IDisposable
             if (!Detached(() => SelectInNativeComboBox(element, item), notYet: true))
             {
                 // Any other drop-down list closes when its window is not in front.
+                Stage = "picking the item from the open list, with the app in front";
                 InFront(window, () =>
                 {
                     SelectItem(element, item, window);
