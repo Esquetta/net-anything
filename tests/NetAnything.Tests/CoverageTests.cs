@@ -171,6 +171,74 @@ public class CoverageTests
     }
 
     [Fact]
+    public void A_route_the_source_cannot_place_is_not_counted_as_reached_by_everything()
+    {
+        using var repo = new TargetRepo();
+        repo.Write("app/Program.cs", """
+            var builder = WebApplication.CreateBuilder(args);
+            var app = builder.Build();
+            app.UseEndpoints(endpoints => endpoints.MapGet("/classic", () => ""));
+            app.MapGroup("/todos").MapTodos();
+            var admin = app.MapAdminGroup();
+            admin.MapGet("/users", () => "");
+            app.Run();
+
+            public static class Todos
+            {
+                public static void MapTodos(this RouteGroupBuilder group)
+                {
+                    group.MapGet("/", () => "");
+                    group.MapGet("/{id}", (int id) => "");
+                    group.MapGet("/done", () => "");
+                }
+            }
+            """);
+        repo.Commit("source");
+
+        var found = Routes.Find(repo.Path, folder: null);
+
+        Assert.Equal(["GET    .../done", "GET    .../users", "GET    /classic"], found.Routes.Select(route => route.Display).Order(StringComparer.Ordinal));
+        Assert.Equal(["app/Program.cs:13", "app/Program.cs:14"], found.Unreadable);
+    }
+
+    [Fact]
+    public void A_controller_in_parts_keeps_its_route_and_only_its_actions_are_routes()
+    {
+        using var repo = new TargetRepo();
+        repo.Write("app/OrdersController.cs", """
+            [Route("api/orders")]
+            public partial class OrdersController : ControllerBase
+            {
+                [HttpGet]
+                public string All() => "";
+
+                public override void OnActionExecuting(ActionExecutingContext context) { }
+
+                public void Dispose() { }
+            }
+            """);
+        repo.Write("app/OrdersController.Details.cs", """
+            public partial class OrdersController
+            {
+                [HttpGet("{id}")]
+                public string One(int id) => "";
+            }
+
+            public class Finder<T> : ControllerBase
+            {
+                public string Find() => "";
+            }
+            """);
+        repo.Write("app/Pages/Contact.cshtml", "@page\n<form method=post></form>\n");
+        repo.Write("app/Pages/Contact.cshtml.cs", "public class ContactModel : PageModel { public void OnPost() { } }");
+        repo.Commit("source");
+
+        var found = Routes.Find(repo.Path, folder: null);
+
+        Assert.Equal(["GET    /api/orders", "GET    /api/orders/{id}", "GET    /Contact", "POST   /Contact"], found.Routes.Select(route => route.Display));
+    }
+
+    [Fact]
     public async Task Coverage_lists_the_routes_no_step_reaches()
     {
         using var repo = RepoWithSource();
@@ -186,7 +254,8 @@ public class CoverageTests
         Assert.DoesNotContain(".../orders/{id:int}  ", output);
         Assert.DoesNotContain("test-only", output);
         Assert.Contains("  boom: GET /boom", output);
-        Assert.Contains("note: 1 more route is added with a pattern that is not a literal, so it is not counted: app/Program.cs:12", output);
+        Assert.Contains("note: 1 more route is not counted, because the source does not say where it is served", output);
+        Assert.Contains("): app/Program.cs:12", output);
     }
 
     [Fact]
@@ -234,6 +303,8 @@ public class CoverageTests
               { "id": "cart", "new": "Shop.Lib.Cart", "args": ["ana"], "save": "cart" },
               { "id": "add", "on": "cart", "call": "Add", "args": ["mug", 2] },
               { "id": "items", "on": "cart", "call": "Items" },
+              { "id": "graph", "call": "Shop.Lib.Text.NewGraph", "save": "graph" },
+              { "id": "grow", "on": "graph", "call": "Add", "args": [7] },
               { "id": "typo", "call": "Shop.Lib.Text.Slag", "args": ["x"] }
             ]
             """);
@@ -242,7 +313,9 @@ public class CoverageTests
         var (exitCode, output) = await repo.Run("", "coverage");
 
         Assert.True(exitCode == 0, output);
-        Assert.Matches(@"3 of \d+ public members of the library are called by a step\.", output);
+        Assert.Matches(@"5 of \d+ public members of the library are called by a step\.", output);
+        // A member of a generic type is counted once, under the type as it is declared; what no step can name is left out.
+        Assert.DoesNotContain("Graph", output);
         Assert.Contains("  call    Shop.Lib.Text.Upper(string text) : string", output);
         Assert.Contains("  on      Shop.Lib.Cart: Add(string item) : void", output);
         Assert.DoesNotContain("  call    Shop.Lib.Text.Slug(", output);

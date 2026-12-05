@@ -199,6 +199,8 @@ public static partial class Probe
             && !path.StartsWith(Workspace.FolderName + "/", StringComparison.Ordinal)
             && !path.Split('/').Contains("Migrations", StringComparer.OrdinalIgnoreCase)
             && !GeneratedFileName().IsMatch(path)
+            // A tracked file may be deleted in a working tree that is read as it is.
+            && File.Exists(Path.Combine(repo, path))
             && !InTestProject(repo, path, testProjects));
     }
 

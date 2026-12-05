@@ -112,9 +112,8 @@ public static partial class Routes
             }
         }
 
-        // A base class in another file may carry the route of the controllers that derive from it.
-        var classes = files.SelectMany(file => file.Root.DescendantNodes().OfType<ClassDeclarationSyntax>())
-            .GroupBy(type => type.Identifier.ValueText).ToDictionary(group => group.Key, group => group.First());
+        // A base class, or another part of a partial class, may carry the route of a controller from another file.
+        var classes = files.SelectMany(file => file.Root.DescendantNodes().OfType<ClassDeclarationSyntax>()).ToLookup(type => type.Identifier.ValueText);
         foreach (var (path, root) in files)
         {
             string Where(SyntaxNode node) => $"{path}:{node.GetLocation().GetLineSpan().StartLinePosition.Line + 1}";
@@ -146,6 +145,13 @@ public static partial class Routes
                     verbs = named.Length > 0 ? [.. named] : [null];
                 }
 
+                // Without a name of its own, a pattern on a builder from elsewhere ("/", "/{id}") would fit any path.
+                if (anyPrefix && !Join(prefix, pattern).Split('/').Any(part => part.Length > 0 && !part.StartsWith('{')))
+                {
+                    unreadable.Add(Where(call));
+                    continue;
+                }
+
                 routes.AddRange(verbs.Select(each => new Route(each, [Join(prefix, pattern)], Where(call), anyPrefix)));
             }
         }
@@ -160,13 +166,18 @@ public static partial class Routes
         return new Found([.. routes.OrderBy(route => route.Patterns[0], StringComparer.OrdinalIgnoreCase).ThenBy(route => route.Verb, StringComparer.Ordinal)], unreadable);
     }
 
-    private static IEnumerable<ClassDeclarationSyntax> Chain(ClassDeclarationSyntax type, Dictionary<string, ClassDeclarationSyntax> classes)
+    private static IEnumerable<ClassDeclarationSyntax> Chain(ClassDeclarationSyntax type, ILookup<string, ClassDeclarationSyntax> classes)
     {
-        var link = type;
-        for (var depth = 0; depth < 10 && link is not null; depth++)
+        var name = type.Identifier.ValueText;
+        for (var depth = 0; depth < 10 && name is not null; depth++)
         {
-            yield return link;
-            link = BaseName(link) is { } name ? classes.GetValueOrDefault(name) : null;
+            var parts = classes[name].ToList();
+            foreach (var part in parts)
+            {
+                yield return part;
+            }
+
+            name = parts.Select(BaseName).FirstOrDefault(found => found is not null);
         }
     }
 
@@ -187,10 +198,11 @@ public static partial class Routes
         return name.EndsWith("Attribute", StringComparison.Ordinal) ? name[..^"Attribute".Length] : name;
     }
 
-    private static bool IsController(ClassDeclarationSyntax type, Dictionary<string, ClassDeclarationSyntax> classes)
+    private static bool IsController(ClassDeclarationSyntax type, ILookup<string, ClassDeclarationSyntax> classes)
     {
+        // A generic class is no controller, whatever its name.
         if (!type.Modifiers.Any(SyntaxKind.PublicKeyword) || type.Modifiers.Any(SyntaxKind.AbstractKeyword) || type.Modifiers.Any(SyntaxKind.StaticKeyword)
-            || Attributes(type, "NonController").Any())
+            || type.TypeParameterList is not null || Attributes(type, "NonController").Any())
         {
             return false;
         }
@@ -201,7 +213,7 @@ public static partial class Routes
                 || Attributes(link, "ApiController").Any() || Attributes(link, "Controller").Any());
     }
 
-    private static IEnumerable<Route> Actions(ClassDeclarationSyntax type, Dictionary<string, ClassDeclarationSyntax> classes, Func<SyntaxNode, string> where, List<string> unreadable)
+    private static IEnumerable<Route> Actions(ClassDeclarationSyntax type, ILookup<string, ClassDeclarationSyntax> classes, Func<SyntaxNode, string> where, List<string> unreadable)
     {
         var chain = Chain(type, classes).ToList();
         var controller = type.Identifier.ValueText is var typeName && typeName.EndsWith("Controller", StringComparison.Ordinal) ? typeName[..^"Controller".Length] : typeName;
@@ -215,8 +227,10 @@ public static partial class Routes
             yield break;
         }
 
+        // An override (OnActionExecuting) and Dispose are the framework's to call, not a request's.
         foreach (var method in type.Members.OfType<MethodDeclarationSyntax>().Where(method => method.Modifiers.Any(SyntaxKind.PublicKeyword)
-            && !method.Modifiers.Any(SyntaxKind.StaticKeyword) && !Attributes(method, "NonAction").Any() && method.TypeParameterList is null))
+            && !method.Modifiers.Any(SyntaxKind.StaticKeyword) && !method.Modifiers.Any(SyntaxKind.OverrideKeyword) && method.Identifier.ValueText != "Dispose"
+            && !Attributes(method, "NonAction").Any() && method.TypeParameterList is null))
         {
             var action = Attributes(method, "ActionName").Select(FirstArgument).FirstOrDefault()
                 ?? (method.Identifier.ValueText is var name && name.EndsWith("Async", StringComparison.Ordinal) && name.Length > 5 ? name[..^5] : name);
@@ -301,7 +315,8 @@ public static partial class Routes
                 var (before, any) = Prefix(access.Expression, depth + 1);
                 if (access.Name.Identifier.ValueText != "MapGroup")
                 {
-                    return (before, any);
+                    // A helper named like a route call (MapApiGroup) may add a group of its own.
+                    return (before, any || access.Name.Identifier.ValueText.StartsWith("Map", StringComparison.Ordinal));
                 }
 
                 return call.ArgumentList.Arguments.Count > 0 && Literal(call.ArgumentList.Arguments[0].Expression) is { } group
@@ -326,8 +341,11 @@ public static partial class Routes
                     };
                     if (parameter is not null)
                     {
-                        // The app itself has no prefix; any other builder may be a group made elsewhere.
-                        return ("", parameter.Type?.ToString().Split('.')[^1] != "WebApplication");
+                        // The app itself has no prefix, nor has the builder UseEndpoints hands out; any other builder
+                        // may be a group made elsewhere.
+                        var root = parameter.Type?.ToString().Split('.')[^1] == "WebApplication"
+                            || scope.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "UseEndpoints" } } };
+                        return ("", !root);
                     }
 
                     if (scope is BlockSyntax or CompilationUnitSyntax)
@@ -342,9 +360,11 @@ public static partial class Routes
                     }
                 }
 
-                return ("", false);
+                // Not declared here: a type (WebApplication.CreateBuilder) has no prefix; a field or a loop variable
+                // may hold a group.
+                return ("", !char.IsUpper(name.Identifier.ValueText[0]));
             default:
-                return ("", false);
+                return ("", true);
         }
     }
 
@@ -370,7 +390,8 @@ public static partial class Routes
         // The handlers are in the page itself or in the file beside it.
         var code = text + (File.Exists(Path.Combine(repo, path + ".cs")) ? File.ReadAllText(Path.Combine(repo, path + ".cs")) : "");
         var handlers = PageHandler().Matches(code).Select(match => (Verb: match.Groups[1].Value.ToUpperInvariant(), Name: match.Groups[2].Value)).Distinct().ToList();
-        foreach (var (verb, name) in handlers.Count > 0 ? handlers : [("GET", "")])
+        // A page is shown on GET whether or not it has a handler for it.
+        foreach (var (verb, name) in handlers.Append(("GET", "")).Distinct())
         {
             yield return new Route(verb, patterns, path, Handler: name.Length > 0 ? name : null);
         }

@@ -437,8 +437,9 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
             return alias;
         }
 
-        return type.IsGenericType
-            ? $"{type.Name[..type.Name.IndexOf('`')]}<{string.Join(", ", type.GetGenericArguments().Select(TypeName))}>"
+        // A type nested in a generic one (List<int>.Enumerator) is generic without a mark in its own name.
+        return type.IsGenericType && type.Name.IndexOf('`') is > 0 and var mark
+            ? $"{type.Name[..mark]}<{string.Join(", ", type.GetGenericArguments().Select(TypeName))}>"
             : type.Name;
     }
 }

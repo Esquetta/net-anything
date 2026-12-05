@@ -86,6 +86,23 @@ public static class Text
     public static string Kind(int count) => $"int {count}";
 
     public static string Kind(int? count) => $"nullable {count}";
+
+    public static Graph<int> NewGraph() => new();
+}
+
+// A type nested in a generic one: generic itself, with no mark of that in its name.
+public sealed class Graph<T>
+{
+    public sealed class Node
+    {
+        public int Number { get; init; }
+    }
+
+    private int _nodes;
+
+    public Node Add(T value) => new() { Number = ++_nodes };
+
+    public static Graph<T> Empty() => new();
 }
 
 public struct Point

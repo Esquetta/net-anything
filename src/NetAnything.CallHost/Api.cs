@@ -10,8 +10,9 @@ internal static class Api
 
     /// <summary>
     /// Every public member, or with <paramref name="codeOnly"/> only those a step can reach and that hold code of the
-    /// library's own: no abstract or generic method, nothing the compiler wrote (a record's Equals, an automatic
-    /// property), and no instance property, which is read whenever its object is the result of a call.
+    /// library's own: no abstract or generic method, no delegate, no constructor or static member of a generic type,
+    /// nothing the compiler wrote (a record's Equals, an automatic property), and no instance property, which is read
+    /// whenever its object is the result of a call.
     /// </summary>
     public static IEnumerable<(string Type, string Line)> Describe(Library library, bool codeOnly = false) =>
         library.Assembly.GetExportedTypes().OrderBy(type => type.FullName, StringComparer.Ordinal)
@@ -19,7 +20,15 @@ internal static class Api
 
     private static IEnumerable<string> Members(Type type, bool codeOnly)
     {
-        if (!type.IsAbstract && !type.IsInterface)
+        // A delegate's members are the runtime's, and a generic type cannot be named by a step: only a method of
+        // an object some call returned can be reached.
+        if (codeOnly && typeof(Delegate).IsAssignableFrom(type))
+        {
+            yield break;
+        }
+
+        var open = codeOnly && type.IsGenericTypeDefinition;
+        if (!type.IsAbstract && !type.IsInterface && !open)
         {
             foreach (var constructor in type.GetConstructors(BindingFlags.Public | BindingFlags.Instance).Where(constructor => !codeOnly || !Generated(constructor)))
             {
@@ -33,7 +42,7 @@ internal static class Api
             {
                 yield return Line(method) + (method.ContainsGenericParameters ? "  (generic: cannot be called)" : "");
             }
-            else if (!method.IsAbstract && !method.IsGenericMethodDefinition && !Generated(method))
+            else if (!method.IsAbstract && !method.IsGenericMethodDefinition && !Generated(method) && !(open && method.IsStatic))
             {
                 yield return Line(method);
             }
@@ -41,7 +50,7 @@ internal static class Api
 
         foreach (var property in type.GetProperties(Declared).Where(property => property.GetMethod is { IsPublic: true } && property.GetIndexParameters().Length == 0))
         {
-            if (!codeOnly || (property.GetMethod!.IsStatic && !Generated(property.GetMethod)))
+            if (!codeOnly || (property.GetMethod!.IsStatic && !Generated(property.GetMethod) && !open))
             {
                 yield return Line(property);
             }
@@ -49,7 +58,20 @@ internal static class Api
     }
 
     /// <summary>The line of the member a step called, as <see cref="Describe"/> writes it.</summary>
-    public static string Called(MethodBase member)
+    public static string? Called(MethodBase member)
+    {
+        try
+        {
+            return Describe(member);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // Naming the member only informs; a member that cannot be named must not stop its call.
+            return null;
+        }
+    }
+
+    private static string Describe(MethodBase member)
     {
         // A member of List<int> is listed once, under List<T>.
         if (member.DeclaringType is { IsConstructedGenericType: true } constructed)
