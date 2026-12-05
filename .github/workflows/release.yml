@@ -5,6 +5,12 @@ name: release
 on:
   push:
     tags: ['v*']
+  # By hand, for a tag whose run did not get as far as publishing: the version is the one in the project file.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to publish, as in src/NetAnything/NetAnything.csproj (0.1.0).
+        required: true
 
 jobs:
   publish:
@@ -22,11 +28,13 @@ jobs:
 
       - name: Pack
         shell: pwsh
+        env:
+          WANTED: ${{ inputs.version || github.ref_name }}
         run: |
           dotnet pack src/NetAnything -c Release -o "$env:RUNNER_TEMP/pkg"
-          $version = "${{ github.ref_name }}".TrimStart('v')
+          $version = $env:WANTED.TrimStart('v')
           if (-not (Test-Path "$env:RUNNER_TEMP/pkg/net-anything.$version.nupkg")) {
-            throw "The tag ${{ github.ref_name }} does not match the version in src/NetAnything/NetAnything.csproj."
+            throw "$env:WANTED does not match the version in src/NetAnything/NetAnything.csproj."
           }
 
       - name: Self-test of the packed tool
@@ -43,4 +51,5 @@ jobs:
 
       - name: Publish
         shell: pwsh
-        run: dotnet nuget push "$env:RUNNER_TEMP/pkg/*.nupkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json
+        # The file is named in full: push does not find a pattern behind a path with both kinds of slash.
+        run: dotnet nuget push (Get-ChildItem "$env:RUNNER_TEMP/pkg" -Filter *.nupkg).FullName --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json
