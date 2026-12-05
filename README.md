@@ -70,7 +70,7 @@ net-anything doctor
 
 The rules it gives the agent: the work is done when `gate` passes; never touch `.netanything/` or record again on changed code; when the gate fails, fix the app; a difference that looks harmless is reported to you, not accepted; and the `probe` result goes into the final report.
 
-An agent that calls tools instead of running a shell can use the same commands over the Model Context Protocol. `net-anything mcp` serves `doctor`, `record`, `gate` and `probe` on standard input and output; a failed gate comes back marked as an error. For Claude Code, in `.mcp.json`:
+An agent that calls tools instead of running a shell can use the same commands over the Model Context Protocol. `net-anything mcp` serves `doctor`, `record`, `gate`, `coverage` and `probe` on standard input and output; a failed gate comes back marked as an error. For Claude Code, in `.mcp.json`:
 
 ```json
 { "mcpServers": { "net-anything": { "command": "net-anything", "args": ["mcp"] } } }
@@ -334,9 +334,29 @@ List the HTTP services the app depends on and point the app at the tool's stand-
 
 `gate` checks that the recording was committed on the base branch (`origin/HEAD`, else `main`, else `master`); pass another with `--base <branch>`. Its first output line names the branch and commit it used, so a reviewer can see what the gate was anchored to.
 
+## What do my steps reach?
+
+A gate compares only the steps you wrote. `net-anything coverage` lists what none of them reaches, so you can see it while you write `requests.json`, before you record:
+
+```text
+20 of 46 routes found in the source are reached by a step.
+No step reaches:
+  GET    /Admin/EditCatalogItem  src/Web/Pages/Admin/EditCatalogItem.cshtml
+  POST   /Manage/ChangePassword  src/Web/Controllers/ManageController.cs:155
+  POST   /User/Logout            src/Web/Controllers/UserController.cs:41
+Steps that reach none of these routes (a static file, middleware, or a route the source does not show):
+  09-static-image: GET /images/products/1.png
+```
+
+- For an HTTP app the routes are read from the C# source tracked by git; the app is not started. Found: `MapGet`, `MapPost`, `MapPut`, `MapDelete`, `MapPatch`, `MapMethods` and `MapHealthChecks` with a literal pattern (with the `MapGroup` prefixes the source shows; a route added to a builder that a method receives is shown with `...` and counts for any path that ends like it), controller actions with route attributes or under the default route `{controller=Home}/{action=Index}/{id?}`, Razor pages with their handlers, and Blazor components with `@page`. `--in <folder>` reads one project only.
+- Not found: a route added by a library or in a loop, a pattern held in a constant (those places are named), a custom route convention. Names are compared without case and hyphens, so `/order/my-orders` reaches `MyOrders`.
+- For a library the public members come from its assembly and the calls are made once, as `record` makes them, because only then is it known which overload a step reaches. Counted: constructors, methods and static properties. Left out: abstract and generic methods, what the compiler writes for a record or an automatic property, and instance properties, which are read whenever their object is a result.
+- A console program, a worker and a desktop app have no such list; use `probe`.
+- It only informs: no gate is affected. A step that reaches a route may still check little of what the route does, which is what `probe` measures.
+
 ## How strong is my gate?
 
-A gate that passes says the recorded requests still get the same answers. It says nothing about code no request reaches. `net-anything probe` measures that: it plants small changes (a flipped comparison, `+` for `-`, a number off by one, a removed call) in a throwaway copy of the last commit, one at a time, and reports which ones the recording notices.
+A gate that passes says the recorded requests still get the same answers. It says nothing about code no request reaches. `coverage` shows the routes without a step; `net-anything probe` measures the rest: it plants small changes (a flipped comparison, `+` for `-`, a number off by one, a removed call) in a throwaway copy of the last commit, one at a time, and reports which ones the recording notices.
 
 ```text
 caught   src/Web/Pages/Basket/BasketViewModel.cs:11  * → /
@@ -353,7 +373,7 @@ Each `MISSED` line is behaviour nobody is checking. Add a request that reaches i
 
 ## Limits
 
-- A gate is only as strong as the requests you recorded. A change no request exercises passes; `probe` shows how much that is.
+- A gate is only as strong as the requests you recorded. A change no request exercises passes; `coverage` lists the routes or public members without a step and `probe` shows how much of the code the steps check.
 - The lock relies on git history and on a base branch the agent does not control. Rewriting history, moving the base branch, upgrading directly on the base branch, or passing a different `--base` defeats it.
 - `record` trusts the environment it runs in. Environment variables that inject code into a .NET process are not checked.
 - The code checks raise the cost of cheating; they do not rule it out. They read C# only, treat a string literal as a pasted answer when it holds a whole recorded line or a part of one that is more than a name, and know the xUnit, NUnit and MSTest attributes. A test whose body was emptied still counts as present. [docs/STATUS.md](https://github.com/Esquetta/net-anything/blob/main/docs/STATUS.md) lists the known gaps.

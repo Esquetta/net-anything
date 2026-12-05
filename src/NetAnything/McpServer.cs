@@ -52,6 +52,12 @@ public static class McpServer
             [Description("Only plant changes under this folder, for a repository with several projects.")] string? folder = null) =>
             RunAsync(directory, ["probe", .. max is null ? [] : new[] { "--max", max.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) }, .. folder is null ? [] : new[] { "--in", folder }]);
 
+        [McpServerTool(Name = "coverage"), Description("Lists what the steps in .netanything/requests.json never reach: the routes of an HTTP app, read from its source without starting it, or the public members of a library (the calls are made once). Run it while writing the steps, before record. It only informs.")]
+        public static Task<CallToolResult> Coverage(
+            [Description(DirectoryHelp)] string? directory = null,
+            [Description("Only read routes from the source under this folder, for a repository with several projects.")] string? folder = null) =>
+            RunAsync(directory, ["coverage", .. folder is null ? [] : new[] { "--in", folder }]);
+
         private static string[] Base(string? baseBranch) => baseBranch is null ? [] : ["--base", baseBranch];
 
         private static async Task<CallToolResult> RunAsync(string? directory, string[] args)

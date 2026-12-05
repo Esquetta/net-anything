@@ -39,6 +39,10 @@ public static class Cli
                     return await McpServer.RunAsync();
                 case "selftest" when args.Length == 1:
                     return await Selftest.RunAsync(output);
+                case "coverage" when args.Length == 1:
+                    return await Coverage.RunAsync(workspace, output, appEnvironment, folder: null);
+                case "coverage" when args.Length == 3 && args[1] == "--in":
+                    return await Coverage.RunAsync(workspace, output, appEnvironment, args[2]);
                 case "calls" when args.Length == 1:
                     foreach (var line in await AppRun.DescribeLibraryAsync(workspace, appEnvironment))
                     {
@@ -47,7 +51,7 @@ public static class Cli
 
                     return 0;
                 default:
-                    output.WriteLine("Usage: net-anything setup | doctor [--base <branch>] | record | gate [--base <branch>] [--allow-unported] | probe [--max <n>] [--in <folder>] | calls | selftest | mcp");
+                    output.WriteLine("Usage: net-anything setup | doctor [--base <branch>] | record | gate [--base <branch>] [--allow-unported] | probe [--max <n>] [--in <folder>] | coverage [--in <folder>] | calls | selftest | mcp");
                     return 2;
             }
         }

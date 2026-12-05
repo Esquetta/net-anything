@@ -63,7 +63,7 @@ public static class Setup
 
         1. Commit the files `net-anything setup` wrote (`AGENTS.md`, `CLAUDE.md`, `.claude/`) in a commit of their own. `record` refuses to run while anything outside `.netanything/` is uncommitted.
         2. Fill in `.netanything/config.json`: a start command that builds and runs the current code (for example `dotnet run --project <web project> --no-launch-profile`), the base URL, and a path that answers once the app is up. Use paths relative to the repository root. Point the app at a test database, never a real one.
-        3. Fill in `.netanything/requests.json` with requests that exercise the behaviour that matters: pages, forms, error cases, signed-in flows. A form post that needs an anti-forgery token names the step whose page holds the token in `antiforgeryFrom`.
+        3. Fill in `.netanything/requests.json` with requests that exercise the behaviour that matters: pages, forms, error cases, signed-in flows. A form post that needs an anti-forgery token names the step whose page holds the token in `antiforgeryFrom`. For an HTTP app or a library, `net-anything coverage` then lists the routes or public members no step reaches yet (add `--in <folder of the app project>` in a repository with several projects): add steps for the ones that matter, and tell the human which ones you left out.
         4. Run `net-anything record`. It runs the app twice and explains the differences between the runs. If it reports differences no rule explains, make the app deterministic for the recording or tell the human which values vary.
         5. Ask the human to read `.netanything/recording.json` (and `outgoing.json` if present) and to commit `.netanything/` by itself on the base branch. Do not continue before that commit exists.
 

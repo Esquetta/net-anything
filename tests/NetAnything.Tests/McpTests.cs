@@ -89,7 +89,7 @@ public class McpTests
 
         var tools = client.Call("tools/list")["tools"]!.AsArray();
 
-        Assert.Equal(["doctor", "gate", "probe", "record"], tools.Select(tool => tool!["name"]!.GetValue<string>()).Order());
+        Assert.Equal(["coverage", "doctor", "gate", "probe", "record"], tools.Select(tool => tool!["name"]!.GetValue<string>()).Order());
         Assert.All(tools, tool => Assert.False(string.IsNullOrWhiteSpace(tool!["description"]?.GetValue<string>())));
     }
 

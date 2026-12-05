@@ -19,7 +19,8 @@ internal sealed record CallStep(
     string? Culture = null);
 
 /// <summary>What the call did, as the lines the tool compares; <see cref="Error"/> when it could not be made at all.</summary>
-internal sealed record CallReply(string Id, string[] Lines, string? Error = null);
+/// <param name="Member">The member that was called, as the public API lists it; null when the step named none that exists.</param>
+internal sealed record CallReply(string Id, string[] Lines, string? Error = null, string? Member = null);
 
 /// <summary>Makes calls into the library, keeping saved objects between them.</summary>
 internal sealed class Calls(Library library, StringWriter printed, StringWriter printedErrors)
@@ -74,6 +75,7 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
 
             var lines = new List<string>();
             var (member, target, arguments) = Resolve(step);
+            var called = Api.Called((MethodBase)member);
             object? result;
             Sequence? sequence = null;
             try
@@ -92,7 +94,7 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
                 RequireLoadable();
                 lines.Add($"exception-type: {Unwrap(thrown).GetType().Name}");
                 lines.AddRange(Printed());
-                return new CallReply(step.Id, [.. lines]);
+                return new CallReply(step.Id, [.. lines], Member: called);
             }
 
             // A load the library tried and handled itself does not fail the call, but it is said: the library may have
@@ -126,7 +128,7 @@ internal sealed class Calls(Library library, StringWriter printed, StringWriter 
                 _saved[step.Save] = result;
             }
 
-            return new CallReply(step.Id, [.. lines]);
+            return new CallReply(step.Id, [.. lines], Member: called);
         }
         catch (CallException problem)
         {

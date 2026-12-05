@@ -5,20 +5,22 @@ using NetAnything.CallHost;
 
 // net-anything-callhost <library.dll>         answers one call per line of standard input with one line of output
 // net-anything-callhost --list <library.dll>  prints the library's public API
-if (args.Length is < 1 or > 2 || (args.Length == 2 && args[0] != "--list"))
+// net-anything-callhost --list-code <library.dll>  prints the part of it that coverage counts, as <type><tab><line>
+if (args.Length is < 1 or > 2 || (args.Length == 2 && args[0] is not ("--list" or "--list-code")))
 {
-    Console.Error.WriteLine("usage: net-anything-callhost [--list] <library.dll>");
+    Console.Error.WriteLine("usage: net-anything-callhost [--list | --list-code] <library.dll>");
     return 2;
 }
 
 // The protocol owns standard output; whatever the library prints is captured per call instead.
 var protocol = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
 var library = Library.Load(Path.GetFullPath(args[^1]));
-if (args[0] == "--list")
+if (args.Length == 2)
 {
-    foreach (var line in Api.Describe(library))
+    // For coverage each line names its type first, so that the members can be told by type.
+    foreach (var (type, line) in Api.Describe(library, codeOnly: args[0] == "--list-code"))
     {
-        protocol.WriteLine(line);
+        protocol.WriteLine(args[0] == "--list-code" ? $"{type}\t{line}" : line);
     }
 
     return 0;

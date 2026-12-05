@@ -14,7 +14,7 @@ public static partial class AppRun
 {
     private static readonly JsonSerializerOptions HostJson = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
-    private sealed record HostReply(string Id, string[] Lines, string? Error);
+    private sealed record HostReply(string Id, string[] Lines, string? Error, string? Member = null);
 
     private static async Task<RunResult> RunLibraryAsync(Workspace workspace, Config config, IReadOnlyDictionary<string, string>? appEnvironment, IReadOnlyList<Exchange>? storedAnswers, bool changedApp)
     {
@@ -93,7 +93,7 @@ public static partial class AppRun
                         // What the library wrote straight to standard output is part of what the call did.
                         response = reply.Error is not null
                             ? response with { Error = reply.Error }
-                            : response with { Body = string.Join('\n', reply.Lines.Concat(written.Select(text => "stdout: " + text))) };
+                            : response with { Body = string.Join('\n', reply.Lines.Concat(written.Select(text => "stdout: " + text))), Member = reply.Member };
                     }
                 }
 
@@ -164,8 +164,11 @@ public static partial class AppRun
         }
     }
 
-    /// <summary>Lists the public API of the library in the config, the way steps name it.</summary>
-    public static async Task<IReadOnlyList<string>> DescribeLibraryAsync(Workspace workspace, IReadOnlyDictionary<string, string>? appEnvironment)
+    /// <summary>
+    /// Lists the public API of the library in the config, the way steps name it; with <paramref name="codeOnly"/> only
+    /// the members coverage counts.
+    /// </summary>
+    public static async Task<IReadOnlyList<string>> DescribeLibraryAsync(Workspace workspace, IReadOnlyDictionary<string, string>? appEnvironment, bool codeOnly = false)
     {
         var config = workspace.Config;
         if (!config.IsLibrary)
@@ -176,7 +179,7 @@ public static partial class AppRun
         await BuildAsync(workspace, config, appEnvironment);
         var assembly = LibraryAssembly(workspace, config, changedApp: false);
         var start = HostStart(config.Runtime ?? TargetFramework(assembly), assembly, workspace.RepoDirectory, appEnvironment);
-        start.ArgumentList.Insert(1, "--list");
+        start.ArgumentList.Insert(1, codeOnly ? "--list-code" : "--list");
         using var host = Process.Start(start) ?? throw new ToolException("The call host did not start.");
         host.StandardInput.Close();
         var output = await host.StandardOutput.ReadToEndAsync();
