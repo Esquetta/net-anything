@@ -31,6 +31,10 @@ public static class Cli
                     return await Probe.RunAsync(workspace, output, appEnvironment, max, folder);
                 case "setup" when args.Length == 1:
                     return Setup.Run(workspace, output);
+                case "init" when args.Length == 1:
+                    return Init.Run(workspace, output, project: null);
+                case "init" when args.Length == 3 && args[1] == "--project":
+                    return Init.Run(workspace, output, args[2]);
                 case "doctor" when args.Length == 1:
                     return Doctor.Run(workspace, output, appEnvironment, baseBranch: null);
                 case "doctor" when args.Length == 3 && args[1] == "--base":
@@ -51,7 +55,7 @@ public static class Cli
 
                     return 0;
                 default:
-                    output.WriteLine("Usage: net-anything setup | doctor [--base <branch>] | record | gate [--base <branch>] [--allow-unported] | probe [--max <n>] [--in <folder>] | coverage [--in <folder>] | calls | selftest | mcp");
+                    output.WriteLine("Usage: net-anything setup | init [--project <path>] | doctor [--base <branch>] | record | gate [--base <branch>] [--allow-unported] | probe [--max <n>] [--in <folder>] | coverage [--in <folder>] | calls | selftest | mcp");
                     return 2;
             }
         }

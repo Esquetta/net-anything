@@ -66,7 +66,9 @@ net-anything setup
 net-anything doctor
 ```
 
-`setup` tells your coding agent the rules. It writes a section into `AGENTS.md` (read by Codex, Cursor, Gemini CLI and OpenCode), a pointer to it in `CLAUDE.md`, a Claude Code skill in `.claude/skills/net-anything/`, and, when there is no `.netanything/` folder yet, starter files to fill in. Its sections sit between markers; running it again refreshes only those and leaves the rest of your files, their line endings included, as they are. A skill file you wrote yourself is not replaced.
+`setup` tells your coding agent the rules. It writes a section into `AGENTS.md` (read by Codex, Cursor, Gemini CLI and OpenCode), a pointer to it in `CLAUDE.md`, a Claude Code skill in `.claude/skills/net-anything/`, and, when there is no `.netanything/` folder yet, a first draft of it (see below). Its sections sit between markers; running it again refreshes only those and leaves the rest of your files, their line endings included, as they are. A skill file you wrote yourself is not replaced.
+
+`net-anything init` writes that draft by itself: `config.json` and `requests.json` made from what the repository shows, without running anything. It reads the project file to tell an HTTP app, a worker, a desktop app, a console program or a library, and fills in the build and start commands. For an HTTP app it adds a `GET` step for every route that needs no value (at most 25), read from the source as `coverage` reads them. In a repository with several projects it lists them and asks for `--project <path>`; test projects are left out. The draft is a start, not a recording plan: what a worker changes, the controls of a desktop app, the calls into a library, forms, sign-in and the test database are yours to add. It never writes over a `.netanything/` folder that is there.
 
 The rules it gives the agent: the work is done when `gate` passes; never touch `.netanything/` or record again on changed code; when the gate fails, fix the app; a difference that looks harmless is reported to you, not accepted; and the `probe` result goes into the final report.
 
@@ -349,8 +351,8 @@ Steps that reach none of these routes (a static file, middleware, or a route the
 ```
 
 - For an HTTP app the routes are read from the C# source tracked by git; the app is not started. Found: `MapGet`, `MapPost`, `MapPut`, `MapDelete`, `MapPatch`, `MapMethods` and `MapHealthChecks` with a literal pattern (with the `MapGroup` prefixes the source shows; a route added to a builder that a method receives is shown with `...` and counts for any path that ends like it), controller actions with route attributes or under the default route `{controller=Home}/{action=Index}/{id?}`, Razor pages with their handlers, and Blazor components with `@page`. `--in <folder>` reads one project only.
-- Not found: a route added by a library or in a loop, a pattern held in a constant (those places are named), a custom route convention. Names are compared without case and hyphens, so `/order/my-orders` reaches `MyOrders`.
-- For a library the public members come from its assembly and the calls are made once, as `record` makes them, because only then is it known which overload a step reaches. Counted: constructors, methods and static properties. Left out: abstract and generic methods, what the compiler writes for a record or an automatic property, and instance properties, which are read whenever their object is a result.
+- Not found: a route added by a library or in a loop, an action a controller inherits, a custom route convention. A route the source cannot place is named and not counted: a pattern held in a constant, or a pattern without a name of its own (`/`, `/{id}`) on a builder a method receives. Names are compared without case and hyphens, so `/order/my-orders` reaches `MyOrders`.
+- For a library the public members come from its assembly and the calls are made once, as `record` makes them, because only then is it known which overload a step reaches. Counted: constructors, methods and static properties. Left out: abstract and generic methods, delegates, constructors and static members of generic types, what the compiler writes for a record or an automatic property, and instance properties, which are read whenever their object is a result. A library that calls other services needs its recording first: coverage answers from `outgoing.json` and never asks the real services.
 - A console program, a worker and a desktop app have no such list; use `probe`.
 - It only informs: no gate is affected. A step that reaches a route may still check little of what the route does, which is what `probe` measures.
 
@@ -370,6 +372,36 @@ Each `MISSED` line is behaviour nobody is checking. Add a request that reaches i
 - `--max <n>` sets how many changes are tried (default 20; each one starts the app once). `--in <folder>` limits them to one project. The same code always gets the same changes.
 - It only informs: the exit code is 0 and no gate is affected.
 - The copy runs against the same test database and port as `gate`, so do not run them at the same time.
+
+## On a pull request
+
+This repository is also a GitHub Action that runs the gate and writes its result where a reviewer looks: a comment on the pull request (one comment, replaced by each run) and the job summary. The job fails when the gate fails.
+
+```yaml
+name: gate
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the gate reads history to check where the recording was committed
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: Esquetta/net-anything@v0.1.0
+```
+
+- The job must be able to run your app as `record` did: the same test database, environment variables and SDKs. A recording made on Windows of an app whose answers depend on the system belongs on a Windows runner.
+- The recording is checked against the branch the pull request targets (`origin/<that branch>`); `base` names another.
+- Other inputs: `working-directory`, `allow-unported`, `comment` (`false` leaves only the job summary), `version` (of the tool) and `install` (`false` when an earlier step installed the tool, for example from source while 0.1.0 is not on NuGet yet). The output `result` is the gate's last line.
+- A pull request from a fork gets a read-only token: the comment is skipped with a warning and the job summary still holds the result.
 
 ## Limits
 

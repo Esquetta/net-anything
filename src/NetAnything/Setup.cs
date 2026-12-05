@@ -62,8 +62,8 @@ public static class Setup
         Do this on the base branch, before any change to the app.
 
         1. Commit the files `net-anything setup` wrote (`AGENTS.md`, `CLAUDE.md`, `.claude/`) in a commit of their own. `record` refuses to run while anything outside `.netanything/` is uncommitted.
-        2. Fill in `.netanything/config.json`: a start command that builds and runs the current code (for example `dotnet run --project <web project> --no-launch-profile`), the base URL, and a path that answers once the app is up. Use paths relative to the repository root. Point the app at a test database, never a real one.
-        3. Fill in `.netanything/requests.json` with requests that exercise the behaviour that matters: pages, forms, error cases, signed-in flows. A form post that needs an anti-forgery token names the step whose page holds the token in `antiforgeryFrom`. For an HTTP app or a library, `net-anything coverage` then lists the routes or public members no step reaches yet (add `--in <folder of the app project>` in a repository with several projects): add steps for the ones that matter, and tell the human which ones you left out.
+        2. If there is no `.netanything/` folder, run `net-anything init` (with `--project <path>` when it lists several projects): it writes a draft of both files from what the repository shows. Then complete `.netanything/config.json`: a start command that builds and runs the current code (for example `dotnet run --project <web project> --no-launch-profile`), the base URL, and a path that answers once the app is up. Use paths relative to the repository root. Point the app at a test database, never a real one.
+        3. Complete `.netanything/requests.json` with requests that exercise the behaviour that matters: pages, forms, error cases, signed-in flows. A form post that needs an anti-forgery token names the step whose page holds the token in `antiforgeryFrom`. For an HTTP app or a library, `net-anything coverage` then lists the routes or public members no step reaches yet (add `--in <folder of the app project>` in a repository with several projects): add steps for the ones that matter, and tell the human which ones you left out.
         4. Run `net-anything record`. It runs the app twice and explains the differences between the runs. If it reports differences no rule explains, make the app deterministic for the recording or tell the human which values vary.
         5. Ask the human to read `.netanything/recording.json` (and `outgoing.json` if present) and to commit `.netanything/` by itself on the base branch. Do not continue before that commit exists.
 
@@ -94,28 +94,6 @@ public static class Setup
         - Run `net-anything record` on changed code.
         - Remove, skip or empty tests, or change requests, to get a pass.
         - Report success while the gate fails or was not run.
-        """;
-
-    private const string StarterConfig = """
-        {
-          "start": {
-            "command": "dotnet",
-            "args": ["run", "--project", "<path to the web project>", "--no-launch-profile"],
-            "environment": {
-              "ASPNETCORE_ENVIRONMENT": "Development",
-              "ASPNETCORE_URLS": "{baseUrl}"
-            }
-          },
-          "baseUrl": "http://127.0.0.1:5106",
-          "readyPath": "/",
-          "readyTimeoutSeconds": 300
-        }
-        """;
-
-    private const string StarterRequests = """
-        [
-          { "id": "home", "method": "GET", "path": "/" }
-        ]
         """;
 
     public static int Run(Workspace workspace, TextWriter output)
@@ -156,9 +134,27 @@ public static class Setup
         }
         else
         {
-            Write(output, root, $"{Workspace.FolderName}/config.json", (StarterConfig + "\n", false));
-            Write(output, root, $"{Workspace.FolderName}/requests.json", (StarterRequests + "\n", false));
-            output.WriteLine($"Fill in {Workspace.FolderName}/config.json and requests.json, then run: net-anything doctor");
+            // The same draft 'net-anything init' writes: made from the project the repository shows.
+            Init.Draft draft;
+            try
+            {
+                draft = Init.Make(root, project: null);
+            }
+            catch (ToolException several)
+            {
+                output.WriteLine($"no {Workspace.FolderName}/ yet. {several.Message}");
+                output.WriteLine("Commit what setup wrote in a commit of its own before you record: record needs a clean working tree.");
+                return 0;
+            }
+
+            Write(output, root, $"{Workspace.FolderName}/config.json", (draft.Config + "\n", false));
+            Write(output, root, $"{Workspace.FolderName}/requests.json", (draft.Requests + "\n", false));
+            foreach (var note in draft.Notes)
+            {
+                output.WriteLine(note);
+            }
+
+            output.WriteLine($"Read and complete {Workspace.FolderName}/config.json and requests.json, then run: net-anything doctor");
         }
 
         output.WriteLine("Commit what setup wrote in a commit of its own before you record: record needs a clean working tree.");
