@@ -38,19 +38,23 @@ public static partial class Doctor
         Report("config", () =>
         {
             var loaded = workspace.Config;
-            if (loaded.Start?.Command is null)
+            // A library is called, not started: it has a build command and an assembly instead.
+            var run = loaded.Start ?? loaded.Build;
+            if (run?.Command is null)
             {
                 throw new ToolException($"{Workspace.FolderName}/config.json needs a start command.");
             }
 
-            string[] texts = [loaded.Start.Command, loaded.BaseUrl ?? "", .. loaded.Start.Args ?? []];
-            if (texts.Any(text => Placeholder().IsMatch(text)))
+            string[] texts = [run.Command, loaded.BaseUrl ?? "", .. run.Args ?? []];
+            string[] filled = [.. texts, loaded.Build?.Command ?? "", .. loaded.Build?.Args ?? [], loaded.Assembly ?? "", loaded.AssemblyAfter ?? "", .. loaded.Files ?? []];
+            // A window title is a regular expression and may hold <...> of its own; a draft's placeholder is all of the value.
+            if (filled.Any(text => Placeholder().IsMatch(text)) || WholePlaceholder().IsMatch(loaded.ReadyWindow ?? ""))
             {
                 throw new ToolException($"{Workspace.FolderName}/config.json still has a placeholder in angle brackets. Fill it in.");
             }
 
             var known = (loaded.StandIns ?? []).Select(standIn => standIn.Name).ToHashSet();
-            var unknown = texts.Concat((loaded.Start.Environment ?? []).Values)
+            var unknown = texts.Concat((run.Environment ?? []).Values)
                 .SelectMany(text => StandInReference().Matches(text)).Select(match => match.Groups[1].Value).FirstOrDefault(name => !known.Contains(name));
             if (unknown is not null)
             {
@@ -60,9 +64,18 @@ public static partial class Doctor
             loaded.Compare?.Validate();
             config = loaded;
             // The arguments are not printed: they can hold a connection string or a key.
-            return $"starts '{loaded.Start.Command}' with {(loaded.Start.Args ?? []).Length} arguments";
+            return loaded.Start is null
+                ? $"builds with '{run.Command}' and calls {loaded.Assembly}"
+                : $"starts '{loaded.Start.Command}' with {(loaded.Start.Args ?? []).Length} arguments";
         });
-        Report("requests", () => $"{workspace.Requests.Length} steps");
+        Report("requests", () =>
+        {
+            var count = workspace.Requests.Length;
+            // What init drafts for a step it cannot know: a value that is nothing but <...>.
+            return QuotedPlaceholder().IsMatch(File.ReadAllText(Path.Combine(workspace.RepoDirectory, Workspace.FolderName, "requests.json")))
+                ? throw new ToolException($"{Workspace.FolderName}/requests.json still has a placeholder in angle brackets. Fill it in.")
+                : $"{count} steps";
+        });
 
         if (config is not null)
         {
@@ -134,6 +147,12 @@ public static partial class Doctor
 
     [GeneratedRegex(@"<[^<>]+>")]
     private static partial Regex Placeholder();
+
+    [GeneratedRegex(@"^<[^<>]+>$")]
+    private static partial Regex WholePlaceholder();
+
+    [GeneratedRegex(@"""<[^<>""]+>""")]
+    private static partial Regex QuotedPlaceholder();
 
     [GeneratedRegex(@"\{standIn:([^}]+)\}")]
     private static partial Regex StandInReference();

@@ -377,6 +377,8 @@ Each `MISSED` line is behaviour nobody is checking. Add a request that reaches i
 
 This repository is also a GitHub Action that runs the gate and writes its result where a reviewer looks: a comment on the pull request (one comment, replaced by each run) and the job summary. The job fails when the gate fails.
 
+The example needs the 0.1.0 release, which is not out yet: until then, name a commit of this repository instead of `v0.1.0`, install the tool from source in an earlier step and set `install: false`.
+
 ```yaml
 name: gate
 on: pull_request
@@ -402,6 +404,7 @@ jobs:
 - The recording is checked against the branch the pull request targets (`origin/<that branch>`); `base` names another.
 - Other inputs: `working-directory`, `allow-unported`, `comment` (`false` leaves only the job summary), `version` (of the tool) and `install` (`false` when an earlier step installed the tool, for example from source while 0.1.0 is not on NuGet yet). The output `result` is the gate's last line.
 - A pull request from a fork gets a read-only token: the comment is skipped with a warning and the job summary still holds the result.
+- The comment and the summary hold what the gate printed, and after a failure that includes the last lines the app wrote. GitHub hides secrets in the job log only, so an app that prints a secret puts it in the comment; set `comment: false` for such an app.
 
 ## Limits
 

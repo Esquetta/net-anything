@@ -7,7 +7,7 @@ using Npgsql;
 
 namespace NetAnything;
 
-/// <param name="Provider">"sqlserver" or "sqlite".</param>
+/// <param name="Provider">"sqlserver", "sqlite" or "postgres".</param>
 /// <param name="ConnectionStringVariable">Name of the environment variable holding the connection string; the string itself is never stored.</param>
 public sealed record DatabaseConfig(string Name, string Provider, string ConnectionStringVariable);
 
@@ -183,8 +183,6 @@ public sealed partial class Databases
         DateTime date => date.ToString("yyyy-MM-ddTHH:mm:ss.fffffff", CultureInfo.InvariantCulture),
         DateTimeOffset date => date.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture),
         byte[] bytes => "0x" + Convert.ToHexString(bytes),
-        // An array column of PostgreSQL.
-        Array items => "{" + string.Join(",", items.Cast<object?>().Select(item => Render(item ?? DBNull.Value))) + "}",
         string text when text == "NULL" => "\"NULL\"",
         string text => text.Replace("\\", "\\\\").Replace("\r", "\\r").Replace("\n", "\\n"),
         IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
@@ -251,16 +249,22 @@ public sealed partial class Databases
     {
         const string ownTables = "table_schema NOT IN ('pg_catalog', 'information_schema')";
         var tables = Query(connection, $"SELECT table_schema, table_name FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND {ownTables} AND table_name <> '__EFMigrationsHistory' ORDER BY table_schema, table_name").Rows;
+        // From the catalog: information_schema shows the constraints only to a role that may change the table.
         var keys = Query(connection, """
-            SELECT k.table_schema, k.table_name, k.column_name
-            FROM information_schema.table_constraints c
-            JOIN information_schema.key_column_usage k ON k.constraint_schema = c.constraint_schema AND k.constraint_name = c.constraint_name AND k.table_name = c.table_name
-            WHERE c.constraint_type = 'PRIMARY KEY'
+            SELECT n.nspname, c.relname, a.attname
+            FROM pg_constraint k
+            JOIN pg_class c ON c.oid = k.conrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = ANY (k.conkey)
+            WHERE k.contype = 'p'
             """).Rows;
+        var arrays = Query(connection, $"SELECT table_schema, table_name, column_name FROM information_schema.columns WHERE data_type = 'ARRAY' AND {ownTables}").Rows;
         foreach (var table in tables)
         {
             var quoted = $"{Quoted(table[0])}.{Quoted(table[1])}";
-            var data = Query(connection, $"SELECT * FROM {quoted}");
+            // An array is read in the server's own text form, which tells {"a,b"} from {a,b} and holds NULL items.
+            var asText = string.Concat(arrays.Where(array => array[0] == table[0] && array[1] == table[1]).Select(array => $", {Quoted(array[2])}::text AS {Quoted(array[2])}"));
+            var data = Query(connection, $"SELECT *{asText} FROM {quoted}");
             var keyColumns = keys.Where(key => key[0] == table[0] && key[1] == table[1]).Select(key => key[2]).ToArray();
             yield return (table[0] == "public" ? table[1] : $"{table[0]}.{table[1]}", new Table(data.Columns, keyColumns, data.Rows));
         }
@@ -273,11 +277,14 @@ public sealed partial class Databases
         using var command = connection.CreateCommand();
         command.CommandText = sql;
         using var reader = command.ExecuteReader();
-        var columns = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray();
+        var names = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray();
+        // A column that is selected again (an array, as text) is read where it stands last; its first form is never asked for.
+        var read = Enumerable.Range(0, names.Length).Where(index => Array.IndexOf(names, names[index]) == index).Select(index => Array.LastIndexOf(names, names[index])).ToArray();
+        var columns = read.Select(index => names[index]).ToArray();
         var rows = new List<string[]>();
         while (reader.Read())
         {
-            rows.Add([.. Enumerable.Range(0, reader.FieldCount).Select(index => Render(reader.GetValue(index)))]);
+            rows.Add([.. read.Select(index => Render(reader.GetValue(index)))]);
         }
 
         return (columns, rows);

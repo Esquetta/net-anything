@@ -85,7 +85,7 @@ public static class Coverage
             .Where(line => line.Length > 0).Select(line => line.Split('\t', 2)).Select(parts => (Type: parts[0], Line: parts[^1])).ToList();
         // The calls are made once, as a gate makes them: only the call host knows which overload a step reaches.
         var answers = workspace.Outgoing;
-        if (workspace.Config.StandIns is { Length: > 0 } && answers.Length == 0)
+        if (workspace.Config.StandIns is { Length: > 0 } && !workspace.Exists("outgoing.json"))
         {
             throw new ToolException($"The library calls other services, and there is no {Workspace.FolderName}/outgoing.json with their answers yet. Record first: coverage does not ask the real services.");
         }

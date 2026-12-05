@@ -239,6 +239,52 @@ public class CoverageTests
     }
 
     [Fact]
+    public void Two_controllers_with_one_name_are_not_one_controller()
+    {
+        using var repo = new TargetRepo();
+        repo.Write("app/Controllers/HomeController.cs", """
+            namespace Shop.Controllers;
+
+            public class HomeController : Controller
+            {
+                public IActionResult Index() => View();
+            }
+            """);
+        repo.Write("app/Areas/Admin/Controllers/HomeController.cs", """
+            namespace Shop.Areas.Admin.Controllers;
+
+            [Area("Admin")]
+            [Route("admin/[controller]")]
+            public class HomeController : Controller
+            {
+                [HttpGet("users")]
+                public IActionResult Users() => View();
+            }
+            """);
+        repo.Write("app/Controllers/StockController.cs", """
+            namespace Shop.Controllers;
+
+            partial class StockController
+            {
+                [HttpGet("low")]
+                public string Low() => "";
+            }
+
+            [Route("stock")]
+            public partial class StockController : ControllerBase
+            {
+            }
+            """);
+        repo.Commit("source");
+
+        var found = Routes.Find(repo.Path, folder: null);
+
+        Assert.Equal(["GET    /admin/Home/users", "GET    /stock/low"], found.Routes.Where(route => !route.Conventional).Select(route => route.Display));
+        Assert.Contains(found.Routes, route => route.Conventional && route.Serves("GET", "/"));
+        Assert.DoesNotContain(found.Routes, route => route.Conventional && route.Serves("GET", "/Admin/Home/Index"));
+    }
+
+    [Fact]
     public async Task Coverage_lists_the_routes_no_step_reaches()
     {
         using var repo = RepoWithSource();

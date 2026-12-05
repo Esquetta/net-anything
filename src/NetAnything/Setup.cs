@@ -105,6 +105,19 @@ public static class Setup
         var agents = Merge(root, "AGENTS.md", AgentRules);
         var claudeIsAgents = new FileInfo(Path.Combine(root, "CLAUDE.md")).LinkTarget is not null;
         (string Text, bool Bom)? claude = claudeIsAgents ? null : Merge(root, "CLAUDE.md", ClaudeNote);
+        // Starter files are only for a repository that has none; an existing folder may be locked by a recording.
+        // The same draft 'net-anything init' writes: made from the project the repository shows.
+        var hasFolder = Directory.Exists(Path.Combine(root, Workspace.FolderName));
+        Init.Draft? draft = null;
+        string? several = null;
+        try
+        {
+            draft = hasFolder ? null : Init.Make(root, project: null);
+        }
+        catch (ToolException problem)
+        {
+            several = problem.Message;
+        }
 
         Write(output, root, "AGENTS.md", agents);
         if (claude is not null)
@@ -127,26 +140,16 @@ public static class Setup
             Write(output, root, skillPath, (Skill + "\n", existingSkill?.Bom ?? false));
         }
 
-        // Starter files are only for a repository that has none; an existing folder may be locked by a recording.
-        if (Directory.Exists(Path.Combine(root, Workspace.FolderName)))
+        if (hasFolder)
         {
             output.WriteLine($"kept  {Workspace.FolderName}/ (already there)");
         }
+        else if (draft is null)
+        {
+            output.WriteLine($"no {Workspace.FolderName}/ yet. {several}");
+        }
         else
         {
-            // The same draft 'net-anything init' writes: made from the project the repository shows.
-            Init.Draft draft;
-            try
-            {
-                draft = Init.Make(root, project: null);
-            }
-            catch (ToolException several)
-            {
-                output.WriteLine($"no {Workspace.FolderName}/ yet. {several.Message}");
-                output.WriteLine("Commit what setup wrote in a commit of its own before you record: record needs a clean working tree.");
-                return 0;
-            }
-
             Write(output, root, $"{Workspace.FolderName}/config.json", (draft.Config + "\n", false));
             Write(output, root, $"{Workspace.FolderName}/requests.json", (draft.Requests + "\n", false));
             foreach (var note in draft.Notes)

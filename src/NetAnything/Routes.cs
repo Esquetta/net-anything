@@ -168,18 +168,30 @@ public static partial class Routes
 
     private static IEnumerable<ClassDeclarationSyntax> Chain(ClassDeclarationSyntax type, ILookup<string, ClassDeclarationSyntax> classes)
     {
-        var name = type.Identifier.ValueText;
-        for (var depth = 0; depth < 10 && name is not null; depth++)
+        var current = type;
+        for (var depth = 0; depth < 10 && current is not null; depth++)
         {
-            var parts = classes[name].ToList();
+            var parts = Parts(current, classes);
             foreach (var part in parts)
             {
                 yield return part;
             }
 
-            name = parts.Select(BaseName).FirstOrDefault(found => found is not null);
+            // Of two classes with the name of the base, the one in the same namespace is meant.
+            var space = Namespace(current);
+            var bases = parts.Select(BaseName).FirstOrDefault(found => found is not null) is { } name ? classes[name].ToList() : [];
+            current = bases.FirstOrDefault(found => Namespace(found) == space) ?? bases.FirstOrDefault();
         }
     }
+
+    // A class and the other parts of it: two classes that only share a name (HomeController of the app and of an area) are not one.
+    private static List<ClassDeclarationSyntax> Parts(ClassDeclarationSyntax type, ILookup<string, ClassDeclarationSyntax> classes) =>
+        !type.Modifiers.Any(SyntaxKind.PartialKeyword) ? [type]
+        : [.. classes[type.Identifier.ValueText].Where(other => other.Modifiers.Any(SyntaxKind.PartialKeyword) && Namespace(other) == Namespace(type)
+            && other.TypeParameterList?.Parameters.Count == type.TypeParameterList?.Parameters.Count)];
+
+    private static string Namespace(SyntaxNode node) =>
+        string.Join(".", node.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(space => space.Name.ToString()));
 
     // The class a type derives from, by its plain name: "Controller" for Mvc.Controller, "Base" for Base<T>.
     private static string? BaseName(ClassDeclarationSyntax type) => type.BaseList?.Types.FirstOrDefault()?.Type switch
@@ -201,7 +213,9 @@ public static partial class Routes
     private static bool IsController(ClassDeclarationSyntax type, ILookup<string, ClassDeclarationSyntax> classes)
     {
         // A generic class is no controller, whatever its name.
-        if (!type.Modifiers.Any(SyntaxKind.PublicKeyword) || type.Modifiers.Any(SyntaxKind.AbstractKeyword) || type.Modifiers.Any(SyntaxKind.StaticKeyword)
+        // The modifiers may stand on another part of the class.
+        var modifiers = Parts(type, classes).SelectMany(part => part.Modifiers).ToList();
+        if (!modifiers.Any(modifier => modifier.IsKind(SyntaxKind.PublicKeyword)) || modifiers.Any(modifier => modifier.IsKind(SyntaxKind.AbstractKeyword)) || modifiers.Any(modifier => modifier.IsKind(SyntaxKind.StaticKeyword))
             || type.TypeParameterList is not null || Attributes(type, "NonController").Any())
         {
             return false;
@@ -343,7 +357,7 @@ public static partial class Routes
                     {
                         // The app itself has no prefix, nor has the builder UseEndpoints hands out; any other builder
                         // may be a group made elsewhere.
-                        var root = parameter.Type?.ToString().Split('.')[^1] == "WebApplication"
+                        var root = parameter.Type?.ToString().TrimEnd('?').Split('.')[^1] == "WebApplication"
                             || scope.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax { Name.Identifier.ValueText: "UseEndpoints" } } };
                         return ("", !root);
                     }

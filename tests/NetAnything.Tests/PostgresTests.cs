@@ -39,11 +39,11 @@ public class PostgresTests
             DROP SCHEMA IF EXISTS audit CASCADE;
             DROP TABLE IF EXISTS "Orders", notes, "__EFMigrationsHistory";
             CREATE SCHEMA audit;
-            CREATE TABLE "Orders" ("Id" int PRIMARY KEY, "Total" numeric(10,2), "PlacedAt" timestamp, "Tags" text[], "Paid" boolean, "Extra" jsonb, "Key" uuid, "Blob" bytea);
+            CREATE TABLE "Orders" ("Id" int PRIMARY KEY, "Total" numeric(10,2), "PlacedAt" timestamp, "Tags" text[], "Paid" boolean, "Extra" jsonb, "Key" uuid, "Blob" bytea, "Sizes" int[]);
             CREATE TABLE notes (text text);
             CREATE TABLE audit.entries (id int PRIMARY KEY, what text);
             CREATE TABLE "__EFMigrationsHistory" ("MigrationId" text PRIMARY KEY);
-            INSERT INTO "Orders" VALUES (1, 12.50, '2024-05-06 07:08:09', '{red,big}', true, '{"gift": true}', '3c0b9475-0d5a-44a8-bc82-49f17d026651', '\x0102');
+            INSERT INTO "Orders" VALUES (1, 12.50, '2024-05-06 07:08:09', '{red,big}', true, '{"gift": true}', '3c0b9475-0d5a-44a8-bc82-49f17d026651', '\x0102', '{1,NULL}');
             INSERT INTO "__EFMigrationsHistory" VALUES ('20240101_Init');
             """);
         var config = new Config(Start: new StartConfig("dotnet"), Databases: [new DatabaseConfig("shop", "postgres", PostgresFactAttribute.Variable)]);
@@ -51,7 +51,7 @@ public class PostgresTests
 
         var start = databases.Read();
         Execute(connectionString, """
-            UPDATE "Orders" SET "Total" = 15, "Tags" = '{red}' WHERE "Id" = 1;
+            UPDATE "Orders" SET "Total" = 15, "Tags" = '{"a,b",""}' WHERE "Id" = 1;
             INSERT INTO "Orders" ("Id", "Paid") VALUES (2, false);
             INSERT INTO notes VALUES ('first'), ('first');
             INSERT INTO audit.entries VALUES (1, 'order 1 changed');
@@ -60,16 +60,16 @@ public class PostgresTests
 
         Assert.Equal(
             [
-                "shop.Orders columns: Blob, Extra, Id, Key, Paid, PlacedAt, Tags, Total",
-                "shop.Orders + Blob=0x0102, Extra={\"gift\": true}, Id=1, Key=3c0b9475-0d5a-44a8-bc82-49f17d026651, Paid=True, PlacedAt=2024-05-06T07:08:09.0000000, Tags={red,big}, Total=12.50",
+                "shop.Orders columns: Blob, Extra, Id, Key, Paid, PlacedAt, Sizes, Tags, Total",
+                "shop.Orders + Blob=0x0102, Extra={\"gift\": true}, Id=1, Key=3c0b9475-0d5a-44a8-bc82-49f17d026651, Paid=True, PlacedAt=2024-05-06T07:08:09.0000000, Sizes={1,NULL}, Tags={red,big}, Total=12.50",
                 "shop.audit.entries columns: id, what",
                 "shop.notes columns: text",
             ],
             Databases.Changes(Databases.Empty, start));
         Assert.Equal(
             [
-                "shop.Orders + Blob=NULL, Extra=NULL, Id=2, Key=NULL, Paid=False, PlacedAt=NULL, Tags=NULL, Total=NULL",
-                "shop.Orders ~ Id=1 | Tags: {red,big} -> {red}, Total: 12.50 -> 15.00",
+                "shop.Orders + Blob=NULL, Extra=NULL, Id=2, Key=NULL, Paid=False, PlacedAt=NULL, Sizes=NULL, Tags=NULL, Total=NULL",
+                "shop.Orders ~ Id=1 | Tags: {red,big} -> {\"a,b\",\"\"}, Total: 12.50 -> 15.00",
                 "shop.audit.entries + id=1, what=order 1 changed",
                 "shop.notes + text=first",
                 "shop.notes + text=first",

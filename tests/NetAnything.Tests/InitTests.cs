@@ -124,6 +124,50 @@ public class InitTests
     }
 
     [Fact]
+    public async Task A_draft_that_stops_at_its_length_says_how_many_pages_it_left()
+    {
+        var pages = string.Concat(Enumerable.Range(1, 27).Select(number => $"app.MapGet(\"/ürün/p{number}\", () => \"page\");\n"));
+        using var repo = Repo(
+            ("Shop.csproj", WebProject),
+            ("Program.cs", "var app = WebApplication.Create(args);\n" + pages + "app.MapPost(\"/items\", () => \"added\");\napp.Run();\n"));
+
+        var (exitCode, output) = await repo.Run("", "init", "--project", ".");
+
+        Assert.True(exitCode == 0, output);
+        Assert.Equal(25, Json(repo, "requests.json").GetArrayLength());
+        // A path keeps its own letters in a file a person reads.
+        Assert.Contains("\"/ürün/p1\"", repo.Read(".netanything/requests.json"));
+        Assert.Contains("note: 1 more route takes a value, a body or another method than GET.", output);
+        Assert.Contains("note: the draft stops at 25 steps; 2 more routes need no value and got none.", output);
+    }
+
+    [Theory]
+    [InlineData("""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0-windows</TargetFramework><UseWPF>true</UseWPF></PropertyGroup></Project>""", "library")]
+    [InlineData("""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework><UseWindowsForms>true</UseWindowsForms></PropertyGroup></Project>""", "desktop")]
+    public async Task A_library_of_controls_is_a_library_and_a_program_with_windows_is_a_desktop_app(string project, string kind)
+    {
+        using var repo = Repo(("src/Tool/Tool.csproj", project), ("src/Client/Client.csproj", """<Project Sdk="Microsoft.NET.Sdk.WebAssembly"></Project>"""));
+
+        var (exitCode, output) = await repo.Run("", "init");
+
+        Assert.True(exitCode == 0, output);
+        Assert.Equal(kind, Json(repo, "config.json").GetProperty("kind").GetString());
+    }
+
+    [Fact]
+    public async Task Doctor_reads_the_draft_of_a_library_and_names_what_is_left_to_fill_in()
+    {
+        using var repo = Repo(("src/Core/Core.csproj", """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>"""));
+        await repo.Run("", "init");
+
+        var (exitCode, output) = await repo.Run("", "doctor");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("ok    config: builds with 'dotnet' and calls src/Core/bin/Release/net8.0/Core.dll", output);
+        Assert.Contains("FAIL  requests: .netanything/requests.json still has a placeholder in angle brackets.", output);
+    }
+
+    [Fact]
     public async Task Init_never_writes_over_a_folder_that_is_there()
     {
         using var repo = new TargetRepo();

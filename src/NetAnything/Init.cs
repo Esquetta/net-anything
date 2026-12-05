@@ -1,3 +1,4 @@
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -62,7 +63,7 @@ public static partial class Init
         Project? chosen;
         if (project is not null)
         {
-            var wanted = project.Replace('\\', '/').Trim('/');
+            var wanted = project.Replace('\\', '/').Trim('/') is var given && given == "." ? "" : given;
             chosen = projects.FirstOrDefault(found => found.Path.Equals(wanted, StringComparison.OrdinalIgnoreCase) || found.Folder.Equals(wanted, StringComparison.OrdinalIgnoreCase))
                 ?? throw new ToolException($"No project at '{project}' is tracked by git (test projects are left out). Found: {(projects.Count > 0 ? string.Join(", ", projects.Select(found => found.Path)) : "none")}.");
         }
@@ -84,13 +85,12 @@ public static partial class Init
 
         var notes = new List<string> { $"Drafted for {chosen.Path}, a project of kind '{chosen.Kind}'." };
 
-        string Json(object value) => JsonSerializer.Serialize(value);
         var build = $$"""{ "command": "dotnet", "args": ["build", {{Json(chosen.Path)}}, "-c", "Release", "-v", "q", "-nologo"] }""";
         string Start(string more) => $$"""{ "command": "dotnet", "args": ["run", "--project", {{Json(chosen.Path)}}, "-c", "Release", "--no-build", "--no-launch-profile"{{more}}] }""";
         switch (chosen.Kind)
         {
             case Config.Http:
-                var (steps, left) = Pages(repo, chosen);
+                var (steps, left, more) = Pages(repo, chosen);
                 if (LegacyWeb().IsMatch(chosen.Text))
                 {
                     notes.Add("note: this is a .NET Framework web project, which 'dotnet run' does not start. Replace the start command with the one that serves it (IIS Express, for example), and build it yourself before recording.");
@@ -99,6 +99,11 @@ public static partial class Init
                 if (left > 0)
                 {
                     notes.Add($"note: {left} more {(left == 1 ? "route takes" : "routes take")} a value, a body or another method than GET. 'net-anything coverage' lists the routes no step reaches.");
+                }
+
+                if (more > 0)
+                {
+                    notes.Add($"note: the draft stops at {MaxSteps} steps; {more} more {(more == 1 ? "route needs" : "routes need")} no value and got none.");
                 }
 
                 notes.Add("note: point the app at a test database, never a real one (README, \"Databases\"), and add the forms, error cases and signed-in flows that matter.");
@@ -176,27 +181,36 @@ public static partial class Init
         }
     }
 
-    // The kind a project file describes; empty for one that is no app of its own (a Blazor WebAssembly client).
+    private const int MaxSteps = 25;
+
+    // A draft is read by a person: a path keeps its own letters.
+    private static readonly JsonSerializerOptions Readable = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    private static string Json(string value) => JsonSerializer.Serialize(value, Readable);
+
+    // The kind a project file describes; empty for one that is no app of its own (a WebAssembly client).
     private static string Kind(string project) =>
-        project.Contains("Microsoft.NET.Sdk.BlazorWebAssembly", StringComparison.OrdinalIgnoreCase) ? ""
+        project.Contains("Microsoft.NET.Sdk.BlazorWebAssembly", StringComparison.OrdinalIgnoreCase) || project.Contains("Microsoft.NET.Sdk.WebAssembly", StringComparison.OrdinalIgnoreCase) ? ""
         : project.Contains("Microsoft.NET.Sdk.Web", StringComparison.OrdinalIgnoreCase) || LegacyWeb().IsMatch(project) ? Config.Http
         : project.Contains("Microsoft.NET.Sdk.Worker", StringComparison.OrdinalIgnoreCase) ? Config.Worker
-        : DesktopProject().IsMatch(project) ? Config.Desktop
+        // A class library of controls uses WPF too, and is called, not started.
+        : WindowsProgram().IsMatch(project) || (DesktopProject().IsMatch(project) && Program().IsMatch(project)) ? Config.Desktop
         : Program().IsMatch(project) ? Config.Console
         : Config.Library;
 
-    /// <summary>A GET step for every route of the project that needs no value, and how many routes are left.</summary>
-    private static (string Steps, int Left) Pages(string repo, Project project)
+    /// <summary>A GET step for every route of the project that needs no value, how many routes take one, and how many were left for the length of the draft.</summary>
+    private static (string Steps, int Left, int More) Pages(string repo, Project project)
     {
         var routes = Routes.Find(repo, project.Folder.Length > 0 ? project.Folder : null).Routes;
-        var paths = routes.Where(route => route is { Verb: null or "GET", AnyPrefix: false, Handler: null })
+        var plain = routes.Where(route => route is { Verb: null or "GET", AnyPrefix: false, Handler: null })
             .Select(route => OptionalEnd().Replace(route.Patterns[0], ""))
             .Select(path => path.Length == 0 ? "/" : path)
             .Where(path => !path.Contains('{'))
-            .Distinct(StringComparer.OrdinalIgnoreCase).Take(25).ToList();
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var paths = plain.Take(MaxSteps).ToList();
         if (paths.Count == 0)
         {
-            return (StarterRequests, routes.Count);
+            return (StarterRequests, routes.Count, 0);
         }
 
         var ids = new HashSet<string>();
@@ -209,9 +223,9 @@ public static partial class Init
                 id = $"{name}-{number}";
             }
 
-            return $$"""  { "id": {{JsonSerializer.Serialize(id)}}, "method": "GET", "path": {{JsonSerializer.Serialize(path)}} }""";
+            return $$"""  { "id": {{Json(id)}}, "method": "GET", "path": {{Json(path)}} }""";
         });
-        return ("[\n" + string.Join(",\n", steps) + "\n]", routes.Count - routes.Count(route => route.Verb is null or "GET" && paths.Any(path => route.Serves("GET", path))));
+        return ("[\n" + string.Join(",\n", steps) + "\n]", routes.Count - routes.Count(route => route.Verb is null or "GET" && plain.Any(path => route.Serves("GET", path))), plain.Count - paths.Count);
     }
 
     internal const string StarterConfig = """
@@ -242,8 +256,11 @@ public static partial class Init
     [GeneratedRegex(@"<TargetFrameworks?>\s*([^<;$]+)")]
     private static partial Regex TargetFramework();
 
-    [GeneratedRegex(@"<(UseWPF|UseWindowsForms)>\s*true|<OutputType>\s*WinExe", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"<(UseWPF|UseWindowsForms)>\s*true", RegexOptions.IgnoreCase)]
     private static partial Regex DesktopProject();
+
+    [GeneratedRegex(@"<OutputType>\s*WinExe", RegexOptions.IgnoreCase)]
+    private static partial Regex WindowsProgram();
 
     [GeneratedRegex(@"<OutputType>\s*Exe", RegexOptions.IgnoreCase)]
     private static partial Regex Program();
