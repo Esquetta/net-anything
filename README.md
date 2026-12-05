@@ -307,7 +307,7 @@ Add the app's test databases and `record` also stores, per step, which rows the 
 "resetDatabase": { "command": "sqlcmd", "args": ["-S", "(localdb)\\mssqllocaldb", "-b", "-i", "reset-test-db.sql"] }
 ```
 
-- `provider` is `sqlserver` or `sqlite`.
+- `provider` is `sqlserver`, `postgres` or `sqlite`.
 - The config names the environment variable that holds the connection string; the string itself is not stored. Set the variable in the environment you run the tool in; the app started by the tool inherits it. Writing it into `config.json` is refused.
 - The tool only reads. `resetDatabase` is your command; it runs before every start so that each run begins with the same data, and it is required.
 - Use a database made for this, with made-up data. The reset command you write will delete it, and its rows end up in the committed recording.

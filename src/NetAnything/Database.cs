@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
 using Microsoft.Data.Sqlite;
+using Npgsql;
 
 namespace NetAnything;
 
@@ -18,7 +19,7 @@ public sealed partial class Databases
 {
     private sealed record Table(string[] Columns, string[] KeyColumns, List<string[]> Rows);
 
-    private readonly List<(string Name, Func<DbConnection> Open, bool IsSqlite)> _sources = [];
+    private readonly List<(string Name, Func<DbConnection> Open, Func<DbConnection, IEnumerable<(string Table, Table Data)>> Tables)> _sources = [];
 
     /// <summary>All rows of all tables, keyed by "database.table".</summary>
     public sealed class State
@@ -64,14 +65,18 @@ public sealed partial class Databases
                         sqlite.Pooling = false;
                         sqlite.Mode = SqliteOpenMode.ReadOnly;
                         var sqliteText = sqlite.ToString();
-                        _sources.Add((database.Name, () => new SqliteConnection(sqliteText), true));
+                        _sources.Add((database.Name, () => new SqliteConnection(sqliteText), ReadSqlite));
                         break;
                     case "sqlserver":
                         var sqlServer = new SqlConnectionStringBuilder(connectionString) { Pooling = false }.ToString();
-                        _sources.Add((database.Name, () => new SqlConnection(sqlServer), false));
+                        _sources.Add((database.Name, () => new SqlConnection(sqlServer), ReadSqlServer));
+                        break;
+                    case "postgres" or "postgresql":
+                        var postgres = new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false }.ToString();
+                        _sources.Add((database.Name, () => new NpgsqlConnection(postgres), ReadPostgres));
                         break;
                     default:
-                        throw new ToolException($"Database provider '{database.Provider}' is not supported; use \"sqlserver\" or \"sqlite\".");
+                        throw new ToolException($"Database provider '{database.Provider}' is not supported; use \"sqlserver\", \"postgres\" or \"sqlite\".");
                 }
             }
             catch (ArgumentException)
@@ -85,13 +90,13 @@ public sealed partial class Databases
     public State Read()
     {
         var state = new State();
-        foreach (var (name, open, isSqlite) in _sources)
+        foreach (var (name, open, tables) in _sources)
         {
             try
             {
                 using var connection = open();
                 connection.Open();
-                foreach (var (table, data) in isSqlite ? ReadSqlite(connection) : ReadSqlServer(connection))
+                foreach (var (table, data) in tables(connection))
                 {
                     state.Tables[$"{name}.{table}"] = data;
                 }
@@ -178,6 +183,8 @@ public sealed partial class Databases
         DateTime date => date.ToString("yyyy-MM-ddTHH:mm:ss.fffffff", CultureInfo.InvariantCulture),
         DateTimeOffset date => date.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture),
         byte[] bytes => "0x" + Convert.ToHexString(bytes),
+        // An array column of PostgreSQL.
+        Array items => "{" + string.Join(",", items.Cast<object?>().Select(item => Render(item ?? DBNull.Value))) + "}",
         string text when text == "NULL" => "\"NULL\"",
         string text => text.Replace("\\", "\\\\").Replace("\r", "\\r").Replace("\n", "\\n"),
         IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
@@ -238,6 +245,27 @@ public sealed partial class Databases
             var keyColumns = keys.Where(key => key[0] == table[0] && key[1] == table[1]).Select(key => key[2]).ToArray();
             yield return (table[0] == "dbo" ? table[1] : $"{table[0]}.{table[1]}", new Table(data.Columns, keyColumns, data.Rows));
         }
+    }
+
+    private static IEnumerable<(string Table, Table Data)> ReadPostgres(DbConnection connection)
+    {
+        const string ownTables = "table_schema NOT IN ('pg_catalog', 'information_schema')";
+        var tables = Query(connection, $"SELECT table_schema, table_name FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND {ownTables} AND table_name <> '__EFMigrationsHistory' ORDER BY table_schema, table_name").Rows;
+        var keys = Query(connection, """
+            SELECT k.table_schema, k.table_name, k.column_name
+            FROM information_schema.table_constraints c
+            JOIN information_schema.key_column_usage k ON k.constraint_schema = c.constraint_schema AND k.constraint_name = c.constraint_name AND k.table_name = c.table_name
+            WHERE c.constraint_type = 'PRIMARY KEY'
+            """).Rows;
+        foreach (var table in tables)
+        {
+            var quoted = $"{Quoted(table[0])}.{Quoted(table[1])}";
+            var data = Query(connection, $"SELECT * FROM {quoted}");
+            var keyColumns = keys.Where(key => key[0] == table[0] && key[1] == table[1]).Select(key => key[2]).ToArray();
+            yield return (table[0] == "public" ? table[1] : $"{table[0]}.{table[1]}", new Table(data.Columns, keyColumns, data.Rows));
+        }
+
+        static string Quoted(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
     }
 
     private static (string[] Columns, List<string[]> Rows) Query(DbConnection connection, string sql)

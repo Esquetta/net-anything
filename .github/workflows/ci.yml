@@ -22,6 +22,14 @@ jobs:
           global-json-file: global.json
           dotnet-version: 8.0.x
 
+      # The PostgreSQL test runs where a server is given; elsewhere it is skipped.
+      - name: Start PostgreSQL
+        if: runner.os == 'Linux'
+        run: |
+          docker run -d --name postgres -e POSTGRES_PASSWORD=test-only -e POSTGRES_DB=netanything -p 127.0.0.1:5432:5432 postgres:17-alpine
+          for attempt in $(seq 1 30); do docker exec postgres pg_isready -U postgres && break; sleep 2; done
+          echo "NETANYTHING_TEST_POSTGRES=Host=127.0.0.1;Username=postgres;Password=test-only;Database=netanything" >> "$GITHUB_ENV"
+
       - name: Test
         run: dotnet test tests/NetAnything.Tests --logger "console;verbosity=normal"
 
