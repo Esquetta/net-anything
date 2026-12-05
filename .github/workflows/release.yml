@@ -1,0 +1,46 @@
+name: release
+
+# Publishes the tool to nuget.org when a version tag (v0.1.0) is pushed. No API key is stored: nuget.org trusts this
+# workflow in this repository (trusted publishing) and hands out a key that lives for the one run.
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+          dotnet-version: 8.0.x
+
+      - name: Pack
+        shell: pwsh
+        run: |
+          dotnet pack src/NetAnything -c Release -o "$env:RUNNER_TEMP/pkg"
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          if (-not (Test-Path "$env:RUNNER_TEMP/pkg/net-anything.$version.nupkg")) {
+            throw "The tag ${{ github.ref_name }} does not match the version in src/NetAnything/NetAnything.csproj."
+          }
+
+      - name: Self-test of the packed tool
+        shell: pwsh
+        run: |
+          dotnet tool install --global net-anything --add-source "$env:RUNNER_TEMP/pkg"
+          & "$HOME/.dotnet/tools/net-anything" selftest
+
+      - name: Sign in to nuget.org
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: esquetta
+
+      - name: Publish
+        shell: pwsh
+        run: dotnet nuget push "$env:RUNNER_TEMP/pkg/*.nupkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json
