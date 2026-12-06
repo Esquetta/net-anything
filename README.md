@@ -417,6 +417,28 @@ jobs:
 2. On a branch: let the agent upgrade with the skill for your versions (`migrate-dotnet8-to-dotnet9`, then `migrate-dotnet9-to-dotnet10`).
 3. `net-anything gate`. A difference is either a breaking change the skill's notes describe, to be fixed or accepted by a person, or a change nobody meant.
 
+**One run, as an example.** eShopOnWeb, from .NET 8 to .NET 10, with SQL Server (LocalDB). A coding agent followed the two skills: the solution built on `net10.0` and its 44 unit tests passed. Then:
+
+```text
+$ net-anything gate
+FAIL: The database 'catalog' could not be read (SqlException): Cannot open database "NetAnythingTrial.Catalog" ...
+  | An error was generated for warning 'Microsoft.EntityFrameworkCore.Migrations.PendingModelChangesWarning':
+  | The model for context 'CatalogContext' has pending changes.
+```
+
+The app started and answered, but no longer created its database. The skill lists this change as high impact and says how to resolve it; the agent had read it and left it as "could not tell". With the skill's workaround applied:
+
+```text
+$ net-anything gate
+40/40 steps match; the starting data differs.
+=== (start)
+-database: identity.AspNetRoles + ConcurrencyStamp=NULL, Id=<GUID ...>, Name=Administrators, ...
++database: identity.AspNetRoles + ConcurrencyStamp=<GUID ...>, Id=<GUID ...>, Name=Administrators, ...
+FAIL
+```
+
+Every page answered as before, and a seeded role is now stored differently. The skills do not mention that one. This was a single run on one app, and the agent was told not to start the app against a database, which the skill's own last step asks for; the details are in [docs/STATUS.md](docs/STATUS.md).
+
 The skills know what changed between two versions and the gate does not; the gate sees what your app does and the skills do not. A behavioural change in the skill's list that none of your steps exercises still passes the gate, so read the list too.
 
 ## Limits
