@@ -437,7 +437,7 @@ $ net-anything gate
 FAIL
 ```
 
-Every page answered as before, and a seeded role is now stored differently. The skills do not mention that one. This was a single run on one app, and the agent was told not to start the app against a database, which the skill's own last step asks for; the details are in [docs/STATUS.md](docs/STATUS.md).
+Every page answered as before, and a seeded role is now stored differently. The skills do not mention that one. This was a single run on one app, and the agent was told not to start the app against a database, which the skill's own last step asks for; the details are in [docs/STATUS.md](https://github.com/Esquetta/net-anything/blob/main/docs/STATUS.md).
 
 The skills know what changed between two versions and the gate does not; the gate sees what your app does and the skills do not. A behavioural change in the skill's list that none of your steps exercises still passes the gate, so read the list too.
 
