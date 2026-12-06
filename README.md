@@ -404,6 +404,21 @@ jobs:
 - A pull request from a fork gets a read-only token: the comment is skipped with a warning and the job summary still holds the result.
 - The comment and the summary hold what the gate printed, and after a failure that includes the last lines the app wrote. GitHub hides secrets in the job log only, so an app that prints a secret puts it in the comment; set `comment: false` for such an app.
 
+## With the upgrade skills of dotnet/skills
+
+[dotnet/skills](https://github.com/dotnet/skills) holds Microsoft's skills for coding agents. Its `dotnet-upgrade` plugin tells the agent how to move a project from one .NET version to the next: which breaking changes to look for and how to resolve them. It ends with "run the tests and smoke-test the app". `net-anything` is that last step made strict: it does not change your code, it says whether the app still answers the same.
+
+```text
+/plugin marketplace add dotnet/skills
+/plugin install dotnet-upgrade@dotnet-agent-skills
+```
+
+1. On the original code: `net-anything init`, complete the draft, `net-anything record`, and commit `.netanything/` by itself on the base branch.
+2. On a branch: let the agent upgrade with the skill for your versions (`migrate-dotnet8-to-dotnet9`, then `migrate-dotnet9-to-dotnet10`).
+3. `net-anything gate`. A difference is either a breaking change the skill's notes describe, to be fixed or accepted by a person, or a change nobody meant.
+
+The skills know what changed between two versions and the gate does not; the gate sees what your app does and the skills do not. A behavioural change in the skill's list that none of your steps exercises still passes the gate, so read the list too.
+
 ## Limits
 
 - A gate is only as strong as the requests you recorded. A change no request exercises passes; `coverage` lists the routes or public members without a step and `probe` shows how much of the code the steps check.
