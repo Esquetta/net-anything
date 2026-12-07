@@ -192,10 +192,12 @@ public class SourceCheckTests
     [InlineData("hidden/Extra--more.targets", """<Import Project="../../hidden/*.targets" />""", "src/App/App.csproj could not be evaluated")]
     // A file a build of a solution imports by itself; no project names it.
     [InlineData("Directory.Solution.targets", "", "a build imports Directory.Solution.targets")]
+    [InlineData("src/Directory.Solution.targets", "", "a build imports src/Directory.Solution.targets")]
+    [InlineData("src/after.App.sln.targets", "", "a build imports src/after.App.sln.targets")]
     public async Task Ignored_source_is_refused_when_an_ignored_import_cannot_be_seen_from_a_project(string file, string import, string reason)
     {
         using var repo = RepoWithIgnoredSources(Project(import));
-        repo.Write(".git/info/exclude", "Directory.Solution.targets\n");
+        repo.Write(".git/info/exclude", "Directory.Solution.targets\n*.sln.targets\n");
         repo.Write(file, "<Project />");
 
         var (exitCode, output) = await repo.Run("", "record");

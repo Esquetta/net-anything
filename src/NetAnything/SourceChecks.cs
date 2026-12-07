@@ -304,8 +304,10 @@ public static partial class SourceChecks
         var hiddenImport = imported.Where(file => file.StartsWith(root, StringComparison.OrdinalIgnoreCase))
             .Select(file => Path.GetRelativePath(repo, file).Replace('\\', '/'))
             .FirstOrDefault(path => !IsBuildOutput(repo, path) && Git.Run(repo, "check-ignore", "-q", "--", path).ExitCode != 1);
-        // A build of a solution imports these by itself, and no project's evaluation shows them.
-        hiddenImport ??= Paths(repo, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ":(icase)Directory.Solution.props", ":(icase)Directory.Solution.targets", ":(icase)*.sln.targets"])
+        // A build of a solution imports these by itself, from the solution's folder and those above it, and no
+        // project's evaluation shows them. The "*" also stands for the folders in front of the name.
+        hiddenImport ??= Paths(repo, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--",
+                ":(icase)*Directory.Solution.props", ":(icase)*Directory.Solution.targets", ":(icase)*.sln.targets", ":(icase)*.slnx.targets"])
             .FirstOrDefault(path => !IsBuildOutput(repo, path));
         return hiddenImport is null ? (compiled, "") : (null, $"a build imports {hiddenImport}, which git ignores too");
     }
