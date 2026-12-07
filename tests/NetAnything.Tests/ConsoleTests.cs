@@ -282,12 +282,12 @@ public class ConsoleTests
     public async Task Record_warns_about_a_value_close_to_the_clock_that_both_runs_agree_on()
     {
         using var repo = ConsoleRepo(requests: """[ { "id": "greet", "args": ["greet", "Mug"] }, { "id": "daily", "args": ["daily"] } ]""");
+        var today = DateTime.Today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 
         var (exitCode, output) = await repo.Run("", "record");
 
         // The day in a line and in a file name: recorded as they are, and named, because a gate tomorrow would differ.
         Assert.True(exitCode == 0, output);
-        var today = DateTime.Today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
         Assert.Contains($"stdout: Report of {today}, since 2019-03-14", repo.Read(".netanything/recording.json"));
         Assert.Contains($"warning: '{today}' in daily is the same in both runs and close to the clock", output);
         Assert.Contains($"warning: '{today.Replace("-", "")}' in daily is", output);

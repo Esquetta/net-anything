@@ -267,9 +267,10 @@ public static partial class AppRun
             start.ArgumentList.Add(Expand(arg));
         }
 
-        foreach (var (name, value) in (command.Environment ?? []).Concat(appEnvironment ?? new Dictionary<string, string>()))
+        // {repo} is for what the config says; what the caller passes in is taken as it is.
+        foreach (var (name, value) in (command.Environment ?? []).Select(pair => KeyValuePair.Create(pair.Key, ExpandRepo(pair.Value, repoDirectory))).Concat(appEnvironment ?? new Dictionary<string, string>()))
         {
-            start.Environment[name] = ExpandRepo(Expand(value), repoDirectory);
+            start.Environment[name] = Expand(value);
         }
 
         try

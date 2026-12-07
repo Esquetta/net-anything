@@ -368,6 +368,7 @@ public class ComparisonTests
     [InlineData("2026-12-07 12:55:11.170 +03:00 [INF] Started", "2026-12-07 12:55:14.902 +03:00 [INF] Started", "<DATETIME> <LOCAL-OFFSET> [INF] Started")]
     [InlineData("2026-12-07 12:55:11.170 [INF] Started", "2026-12-07 12:55:14.902 [INF] Started", "<DATETIME> [INF] Started")]
     [InlineData("2026-12-07 12:55:11,170 INFO Started", "2026-12-07 12:55:14,902 INFO Started", "<DATETIME> INFO Started")]
+    [InlineData("2026-12-07 12:55:11,170 +03:00 INFO Started", "2026-12-07 12:55:14,902 +03:00 INFO Started", "<DATETIME> <LOCAL-OFFSET> INFO Started")]
     [InlineData("Completed (659 ms)", "Completed (457 ms)", "Completed (<ELAPSED>)")]
     [InlineData("{\"durationMilliseconds\":28,\"items\":3}", "{\"durationMilliseconds\":31,\"items\":3}", "{\"durationMilliseconds\":<ELAPSED>,\"items\":3}")]
     public void What_a_logger_writes_is_explained_by_proposed_rules(string first, string second, string recorded)

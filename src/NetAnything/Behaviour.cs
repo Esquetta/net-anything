@@ -344,7 +344,7 @@ public static partial class Behaviour
     // would let a change from UTC to local time pass on a machine elsewhere.
     private static bool ShowsLocalOffset(ScrubRule rule, Response response) =>
         LocalOffsetValue != TimeSpan.Zero
-        && Texts(rule, response).Any(text => Regex.IsMatch(text, @"\d{2}:\d{2}(?:\.\d+)?(?: [AP]M)? ?" + LocalOffset()));
+        && Texts(rule, response).Any(text => Regex.IsMatch(text, @"\d{2}:\d{2}(?:[.,]\d+)?(?: [AP]M)? ?" + LocalOffset()));
 
     // A rule without steps applies everywhere, except an incomparable rule: that one must name its steps.
     private static bool AppliesTo(ScrubRule rule, Response response) =>

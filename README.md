@@ -11,7 +11,7 @@ Status: early (0.1.3). It covers the HTTP responses of an app, the runs of a con
 ## How it works
 
 1. Describe how to start the app and which requests to send, in `.netanything/`.
-2. `net-anything record` on the original code. It starts the app twice, replays the requests, and explains the differences between the two runs (tokens, GUIDs, clocks, and the machine's name and time zone, which two runs on one machine cannot show) with scrub rules that each carry a reason. If two runs of the unchanged app still differ, nothing is recorded. A value close to the clock that both runs agree on (a file's time, the day in a file name) is not hidden; `record` prints a warning that names it.
+2. `net-anything record` on the original code. It starts the app twice, replays the requests, and explains the differences between the two runs (tokens, GUIDs, clocks, and the machine's name and time zone, which two runs on one machine cannot show) with scrub rules that each carry a reason. If two runs of the unchanged app still differ, nothing is recorded. A date that both runs agree on and that is today's, or a time with its date within a day of now (a file written today, the day in a file name), is not hidden; `record` prints a warning that names it.
 3. Commit `.netanything/` by itself, on the base branch.
 4. Upgrade the app on a branch. That branch must not touch `.netanything/`.
 5. `net-anything gate`. Exit code 0 only if every recorded step still gets the same status, headers, cookies and body. Otherwise you get the differing lines per step.
@@ -24,7 +24,7 @@ Status: early (0.1.3). It covers the HTTP responses of an app, the runs of a con
 FAIL
 ```
 
-A line longer than 400 characters is cut. When it differs from the recorded line beyond the cut, the surroundings of the first difference are printed after it, with the position.
+A line longer than 400 characters is cut. When it first differs from the recorded line beyond the cut or in its last 20 characters, the surroundings of the first difference are printed after it, with the position.
 
 ## What the gate refuses
 
@@ -337,7 +337,7 @@ List the HTTP services the app depends on and point the app at the tool's stand-
 - The answers are stored in `.netanything/outgoing.json` as received, because they have to be replayed. `Authorization` and `Set-Cookie` headers are never stored, and the app's `Authorization` header is written only as present or absent. Everything else is: record against a sandbox or test account and read the file before you commit it.
 - HTTP only.
 
-`gate` checks that the recording was committed on the base branch (`origin/HEAD`, else `main`, else `master`); pass another with `--base <branch>`. Its first output line names the branch and commit it used, so a reviewer can see what the gate was anchored to. The commit in "Recording from commit" is the code the recording was made from: `HEAD` when `record` ran, which is the commit before the one that added `.netanything/`.
+`gate` checks that the recording was committed on the base branch (`origin/HEAD`, else `main`, else `master`); pass another with `--base <branch>`. Its first output line names the branch and commit it used, so a reviewer can see what the gate was anchored to. The commit in "Recording from commit" is the code the recording was made from: `HEAD` when `record` ran, which is the commit before the one that holds the recording.
 
 ### An app that writes to the user's profile
 
