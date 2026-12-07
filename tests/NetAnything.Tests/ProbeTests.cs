@@ -152,6 +152,10 @@ public class ProbeTests
 
         Assert.Equal(1, exitCode);
         Assert.Contains("does not pass the gate", output);
+        // The differences are shown as the gate shows them, so the cause can be found without building the copy by hand.
+        Assert.Contains("=== price-of-three", output);
+        Assert.Contains("-24", output);
+        Assert.Contains("+240", output);
         Assert.DoesNotContain("MISSED", output);
     }
 

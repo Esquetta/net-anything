@@ -159,7 +159,7 @@ public static partial class Behaviour
         var proposed = new List<ScrubRule>();
         // Each place a rule could apply is decided by itself: noise in a response body must not switch the rule on
         // for the same step's cookies, headers or outgoing calls.
-        foreach (var candidate in Catalogue.SelectMany(candidate => candidate.Rule.In.Select(place => candidate with { Rule = candidate.Rule with { In = [place] } })))
+        foreach (var candidate in Catalogue.Concat(MillisecondKeyRules(first.Concat(second))).SelectMany(candidate => candidate.Rule.In.Select(place => candidate with { Rule = candidate.Rule with { In = [place] } })))
         {
             ScrubRule[] withCandidate = [.. rules, candidate.Rule];
             var steps = first.Zip(second)
@@ -182,6 +182,20 @@ public static partial class Behaviour
         var unexplained = Diff(Views(first, rules, compare), Views(second, rules, compare)).Select(diff => diff.StepId).ToList();
         return new RuleProposal(proposed, unexplained);
     }
+
+    // A number under a JSON key that ends in "Milliseconds" ("durationMilliseconds":28) is a measurement or a setting
+    // (a timeout). One candidate per key, proposed only where two runs differ, keeps the setting compared.
+    private static IEnumerable<CatalogueRule> MillisecondKeyRules(IEnumerable<Response> responses) => responses
+        .SelectMany(response => new[] { response.Body, response.Stderr }.OfType<string>().Concat(response.Files ?? []).Concat(response.Log ?? []))
+        .SelectMany(text => MillisecondsKey().Matches(text))
+        .Select(match => match.Groups[1].Value)
+        .Distinct(StringComparer.Ordinal)
+        .Order(StringComparer.Ordinal)
+        .Select(key => new CatalogueRule(new ScrubRule($"Number under the JSON key '{key}': differed between two runs.", ["body"],
+            $@"(""{Regex.Escape(key)}""\s*:\s*)\d+(?:\.\d+)?", "${1}<ELAPSED>")));
+
+    [GeneratedRegex(@"""(\w*milliseconds)""\s*:\s*\d", RegexOptions.IgnoreCase)]
+    private static partial Regex MillisecondsKey();
 
     // The rule for the steps where no rule already there does the same; null when none is left. Without this, a rule
     // proposed for what both runs show (the clock, the machine name) would be added again by every record.
@@ -281,6 +295,28 @@ public static partial class Behaviour
     /// <summary>Stands for the system's temporary folder on the machine the tool runs on.</summary>
     public const string TempPathToken = "{tempPath}";
 
+    /// <summary>
+    /// Stands for the folder of the repository the tool works in, written with either kind of slash, or with doubled
+    /// backslashes as in JSON, so that a committed rule names no folder and scrubs whichever checkout records or gates.
+    /// </summary>
+    public const string RepoPathToken = "{repoPath}";
+
+    /// <summary>The repository the token stands for, set by the command that compares. Without one the token matches nothing.</summary>
+    internal static readonly AsyncLocal<string?> RepoPath = new();
+
+    private static string RepoPathPattern()
+    {
+        string[] parts = RepoPath.Value is { } repo ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(repo)).Split('\\', '/') : [];
+        if (parts.All(part => part.Length == 0))
+        {
+            return "(?!)";
+        }
+
+        var path = string.Join(@"(?:\\{1,2}|/)", parts.Select(Regex.Escape));
+        // Windows does not tell letter case apart in a path, and programs print it in either.
+        return OperatingSystem.IsWindows() ? $"(?i:{path})" : path;
+    }
+
     /// <summary>Stands for the UTC offset of the time zone of the machine the tool runs on, as "+03:00" or "+0300".</summary>
     public const string LocalOffsetToken = "{localOffset}";
 
@@ -297,7 +333,8 @@ public static partial class Behaviour
     private static string Pattern(ScrubRule rule) => rule.Pattern
         .Replace(MachineNameToken, MachineName.Length >= 3 ? Regex.Escape(MachineName) : "(?!)", StringComparison.Ordinal)
         .Replace(LocalOffsetToken, LocalOffset(), StringComparison.Ordinal)
-        .Replace(TempPathToken, Regex.Escape(Path.GetTempPath()), StringComparison.Ordinal);
+        .Replace(TempPathToken, Regex.Escape(Path.GetTempPath()), StringComparison.Ordinal)
+        .Replace(RepoPathToken, RepoPathPattern(), StringComparison.Ordinal);
 
     /// <summary>The offset the token stands for on this machine.</summary>
     public static TimeSpan LocalOffsetValue => LocalOffsetOverride.Value ?? TimeZoneInfo.Local.GetUtcOffset(DateTime.Now);
@@ -383,6 +420,41 @@ public static partial class Behaviour
             DateTimeOffset.TryParse(match.Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var value)
             && (DateTimeOffset.Now - value).Duration() < TimeSpan.FromDays(1));
 
+    /// <summary>
+    /// Values left in a recording that look like a date or a time and are close to the clock: today's date (also
+    /// without separators, as in a file name) or a time within a day of now. Two runs made seconds apart agree on
+    /// them, so no rule was proposed; if they follow the clock, a gate on another day fails. Only for a warning.
+    /// </summary>
+    public static IReadOnlyList<(string Value, string[] Steps)> ClockLookalikes(IReadOnlyList<StepView> views) =>
+    [
+        .. views
+            .SelectMany(view => view.Lines.SelectMany(line => DateOrTime().Matches(line)).Select(match => (match.Value, view.Id)))
+            .Where(found => IsNearNow(found.Value))
+            .GroupBy(found => found.Value, found => found.Id)
+            .Select(group => (group.Key, group.Distinct().ToArray())),
+    ];
+
+    private static readonly string[] DateForms = ["yyyyMMdd", "yyyy-MM-dd", "M/d/yyyy", "d.M.yyyy"];
+    private static readonly string[] DateAndTimeForms =
+        [.. DateForms.SelectMany(day => new[] { "H:mm", "H:mm:ss", "h:mm tt", "h:mm:ss tt" }.Select(time => $"{day} {time}"))];
+
+    private static bool IsNearNow(string value)
+    {
+        var text = value.Replace('T', ' ');
+        if (DateTime.TryParseExact(text, DateForms, CultureInfo.InvariantCulture, DateTimeStyles.None, out var day))
+        {
+            // The day alone: today, or the day before or after it for a program that writes UTC.
+            return (DateTime.Today - day).Duration() <= TimeSpan.FromDays(1);
+        }
+
+        return DateTime.TryParseExact(text, DateAndTimeForms, CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)
+            && (DateTime.Now - time).Duration() < TimeSpan.FromDays(1);
+    }
+
+    // A date as yyyy-MM-dd, M/d/yyyy or d.M.yyyy, with or without a time after it, or eight digits that may be yyyyMMdd.
+    [GeneratedRegex(@"(?<!\d)(?:(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/.]\d{1,2}[/.]\d{4})(?:[T ]\d{1,2}:\d{2}(?::\d{2})?(?: [AP]M)?)?|\d{8})(?!\d)")]
+    private static partial Regex DateOrTime();
+
     /// <param name="AlsoWhen">Proposes the rule even though the two runs agree, for noise they cannot show.</param>
     private sealed record CatalogueRule(ScrubRule Rule, Func<ScrubRule, Response, bool>? AlsoWhen = null);
 
@@ -421,6 +493,8 @@ public static partial class Behaviour
             @"(?i)\b(took|in|after|elapsed:?|duration:?)\s+\d+(?:[.,]\d+)?\s?(ms|milliseconds?)\b", "${1} <ELAPSED>"), Matches),
         new(new ScrubRule("Duration in seconds a program reported (\"took 3 s\"): differed between two runs.", ["body"],
             @"(?i)\b(took|in|after|elapsed:?|duration:?)\s+\d+(?:[.,]\d+)?\s?(s|secs?|seconds?)\b", "${1} <ELAPSED>")),
+        new(new ScrubRule("Duration in milliseconds in parentheses (\"(57 ms)\"): differs on every run and every machine.", ["body"],
+            @"(?i)\(\d+(?:[.,]\d+)?\s?(?:ms|milliseconds?)\)", "(<ELAPSED>)"), Matches),
         new(new ScrubRule("GUID generated at run time.", ["body", "cookie", "header", "outgoing"],
             @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "<GUID>")),
         new(new ScrubRule("Date and time rendered from the clock (ISO 8601).", ["body", "outgoing"],
@@ -429,6 +503,10 @@ public static partial class Behaviour
             @"\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2} [AP]M", "<DATETIME-12H>"), ShowsTheClock),
         new(new ScrubRule("Date and time rendered from the clock (en-US, 24-hour).", ["body"],
             @"\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2}(?! [AP]M)", "<DATETIME-24H>"), ShowsTheClock),
+        // Only where two runs differ: a program prints a file's time in the same form, and that is not hidden without
+        // being asked (record warns about a value near the clock that both runs agree on).
+        new(new ScrubRule("Date and time written with a space, as a log line starts (\"2026-12-07 12:55:11.170\"): differed between two runs.", ["body", "outgoing"],
+            @"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}([.,]\d+)?", "<DATETIME>")),
         // After the clock rules, so that it only touches an offset next to a time they replaced. An offset that is
         // not the machine's own stays compared, and so does one after a time that is data.
         new(new ScrubRule("UTC offset of the machine's time zone after a local time: another machine can be in another time zone.", ["body", "outgoing"],

@@ -50,6 +50,8 @@ public class WorkerTests
 
         Assert.True(exitCode == 0, output);
         Assert.Contains("3/3 steps match", output);
+        // The starting data and the stop are not steps, for record as for the gate.
+        Assert.Contains("Recorded 3 steps", recordOutput);
         Assert.Contains("database: shop.Items + Id=1, Name=mug, Price=1", recording);
         Assert.Contains("file: outbox/mug.done: processed mug", recording);
         Assert.Contains("outgoing: rates POST /notify", recording);

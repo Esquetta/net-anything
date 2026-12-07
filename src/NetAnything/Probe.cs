@@ -44,6 +44,7 @@ public static partial class Probe
 
             // Everything, the recording included, comes from the commit that was copied.
             var copied = new Workspace(copy);
+            Behaviour.RepoPath.Value = copy;
             var recording = copied.Recording;
             copied.Config.Compare?.Validate();
             // Build servers started from the copy would keep its files open after the run.
@@ -61,7 +62,9 @@ public static partial class Probe
             if (unchanged.Count > 0)
             {
                 output.WriteLine($"FAIL: the unchanged copy of the last commit does not pass the gate ({string.Join(", ", unchanged.Select(diff => diff.StepId))}).");
+                Commands.WriteDiffs(output, unchanged);
                 output.WriteLine("probe can only tell caught from missed when the starting point passes.");
+                output.WriteLine("The copy is a clone in another folder, without the files git does not track: an app whose output depends on either differs there.");
                 return 1;
             }
 
