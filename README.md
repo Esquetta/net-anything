@@ -4,7 +4,7 @@ Record how an app behaves, let your coding agent upgrade it, and gate on identic
 
 Upgrade tooling stops at "it builds and the tests pass". `net-anything` records what the running app answered before the upgrade and refuses the upgrade until it answers the same way afterwards. It is a tool your agent drives; it never calls a model itself.
 
-Status: early (0.1.1). It covers the HTTP responses of an app, the runs of a console program, what a worker service does after each trigger, calls into a library, or the windows of a desktop app, with what each step leaves in its database or files and the calls it makes to other HTTP services. It has been tried on an ASP.NET Core upgrade from .NET 8 to .NET 10, on one ASP.NET MVC 5 app ported to ASP.NET Core, and on a Web Forms app and a WCF service gated against themselves. See [docs/STATUS.md](https://github.com/Esquetta/net-anything/blob/main/docs/STATUS.md) for what is verified and what is not.
+Status: early (0.1.2). It covers the HTTP responses of an app, the runs of a console program, what a worker service does after each trigger, calls into a library, or the windows of a desktop app, with what each step leaves in its database or files and the calls it makes to other HTTP services. It has been tried on an ASP.NET Core upgrade from .NET 8 to .NET 10, on one ASP.NET MVC 5 app ported to ASP.NET Core, and on a Web Forms app and a WCF service gated against themselves. See [docs/STATUS.md](https://github.com/Esquetta/net-anything/blob/main/docs/STATUS.md) for what is verified and what is not.
 
 `record` and `gate` start your app and send it real requests. Run them on a copy, against a test database.
 
@@ -395,7 +395,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - uses: Esquetta/net-anything@v0.1.1
+      - uses: Esquetta/net-anything@v0.1.2
 ```
 
 - The job must be able to run your app as `record` did: the same test database, environment variables and SDKs. A recording made on Windows of an app whose answers depend on the system belongs on a Windows runner.
