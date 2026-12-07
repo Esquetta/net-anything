@@ -348,21 +348,20 @@ An app that keeps settings, logs or a database under the user's profile (`%APPDA
            "environment": {
              "USERPROFILE": "{repo}/.profile",
              "APPDATA": "{repo}/.profile/AppData/Roaming",
-             "LOCALAPPDATA": "{repo}/.profile/AppData/Local" } },
-"files": [".profile/"]
+             "LOCALAPPDATA": "{repo}/.profile/AppData/Local" } }
 ```
 
 - `{repo}` in an environment value is replaced by the folder of the checkout the tool runs in, so the value is also right in a clone elsewhere and in the copy `probe` makes. It works in the `environment` of `build`, `start`, `startAfter`, `resetDatabase`, a console step and a worker step's `run`.
 - The folders must be there before the app starts: commit them with a placeholder file in each (`.profile/AppData/Roaming/.gitkeep`, `.profile/AppData/Local/.gitkeep`). For a folder that is missing, `Environment.GetFolderPath` returns an empty string on .NET 9 and the path on .NET 10, so the app writes somewhere else after the upgrade and the gate fails on that.
 - Set all three variables. With `APPDATA` alone .NET still reports the real folder. `Environment.SpecialFolder.UserProfile`, Documents, Desktop, the registry and the Windows credential store are not redirected. Measured on Windows with .NET 9.0.23 and 10.0.15; the variables other systems use (`HOME`, `XDG_CONFIG_HOME`) were not tried.
-- Listed under `files` (every kind but an HTTP app), what the app writes there is compared and put back.
+- For a console program, a worker, a library or a desktop app, add `"files": [".profile/"]`: what the app writes there is then compared and put back. An HTTP app has no `files` (the config is refused with it): what it writes into the folder stays there after a run, so empty it yourself between runs.
 - A path the app prints now holds the checkout's folder, which is another one on another machine. A scrub rule with `{repoPath}` in its pattern replaces it wherever the tool runs. Add it to `.netanything/scrub.json` before recording:
 
 ```json
 [ { "why": "The app prints where its profile is.", "in": ["body"], "pattern": "{repoPath}", "replace": "<REPO>" } ]
 ```
 
-`{repoPath}` matches the folder written with either kind of slash, or with doubled backslashes as in JSON. No rule is proposed for it; you write it. An app whose output depends on the length of that path (a field cut at a fixed width) still differs in another folder.
+`{repoPath}` matches the folder written with either kind of slash, or with doubled backslashes as in JSON. It does not match a longer name that starts the same (`shop-old` next to `shop`). No rule is proposed for it; you write it. An app whose output depends on the length of that path (a field cut at a fixed width) still differs in another folder.
 
 ## What do my steps reach?
 

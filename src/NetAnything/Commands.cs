@@ -273,7 +273,7 @@ public static partial class Commands
         var from = Math.Max(shared - ShownAroundADifference, LineLimit);
         var to = Math.Min(shared + ShownAroundADifference, line.Length);
         return line[..LineLimit] + (from > LineLimit ? " ... " : "") + line[from..to] + (to < line.Length ? " ..." : "")
-            + $" [first difference at character {shared + 1} of {line.Length}]";
+            + (shared < line.Length ? $" [first difference at character {shared + 1} of {line.Length}]" : $" [ends here after {line.Length} characters; the other line goes on]");
     }
 
     private static void WriteIncomparable(TextWriter output, IReadOnlyList<ScrubRule> rules, CompareOptions? compare)

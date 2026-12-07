@@ -267,13 +267,13 @@ public class ConsoleTests
         var (timeoutExit, timeoutOutput) = await repo.Run("cli-log-timeout", "gate");
 
         var recording = repo.Read(".netanything/recording.json");
-        Assert.Matches(@"file: out/app\.log: <DATETIME> \S+ \[INF\] Started", recording);
-        Assert.Contains("file: out/app.log: <DATETIME> [INF] Completed (<ELAPSED>)", recording);
+        Assert.Matches(@"file: out/app\.log: <DATETIME-SPACE> \S+ \[INF\] Started", recording);
+        Assert.Contains("file: out/app.log: <DATETIME-SPACE> [INF] Completed (<ELAPSED>)", recording);
         Assert.Contains("\\\"durationMilliseconds\\\":<ELAPSED>,\\\"timeoutMilliseconds\\\":30000", recording);
         Assert.DoesNotContain("warning:", recordOutput);
         // What stands next to the scrubbed values is still compared.
         Assert.Equal(1, changedExit);
-        Assert.Contains("+file: out/app.log: <DATETIME> [INF] Finished (<ELAPSED>)", changedOutput);
+        Assert.Contains("+file: out/app.log: <DATETIME-SPACE> [INF] Finished (<ELAPSED>)", changedOutput);
         Assert.Equal(1, timeoutExit);
         Assert.Contains("\"timeoutMilliseconds\":500", timeoutOutput);
     }
@@ -304,7 +304,7 @@ public class ConsoleTests
               "kind": "console",
               "start": { "command": "dotnet", "args": ["{{toolDll}}", "fixture-cli"], "environment": { "SHOP_PROFILE": "{repo}/profile" } }
             }
-            """, """[ { "id": "profile", "args": ["env", "SHOP_PROFILE"] }, { "id": "data", "args": ["env", "SHOP_DATA"], "environment": { "SHOP_DATA": "{repo}/data" } } ]""");
+            """, """[ { "id": "profile", "args": ["env", "SHOP_PROFILE"] }, { "id": "data", "args": ["env", "SHOP_DATA"], "environment": { "SHOP_DATA": "{repo}/data" } }, { "id": "name", "args": ["greet", "{repo}"], "capture": { "name": "Hello, (.+)!" } }, { "id": "printed", "args": ["env", "SHOP_NAME"], "environment": { "SHOP_NAME": "{{name}}" } } ]""");
         repo.Write(".netanything/scrub.json", $$"""[ { "why": "The program prints where its profile is.", "in": ["body"], "pattern": "{{Behaviour.RepoPathToken}}", "replace": "<REPO>" } ]""");
         repo.Commit("a rule for the repository's folder");
         await repo.RecordAndCommit();
@@ -320,8 +320,10 @@ public class ConsoleTests
             var recording = repo.Read(".netanything/recording.json");
             Assert.Contains("stdout: <REPO>/profile", recording);
             Assert.Contains("stdout: <REPO>/data", recording);
+            // The token is for what the config says. The same text printed by a program and captured is only text.
+            Assert.Contains("\"stdout: {repo}\"", recording);
             Assert.True(exitCode == 0, output.ToString());
-            Assert.Contains("2/2 steps match", output.ToString());
+            Assert.Contains("4/4 steps match", output.ToString());
         }
         finally
         {

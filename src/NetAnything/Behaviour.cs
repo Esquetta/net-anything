@@ -189,12 +189,12 @@ public static partial class Behaviour
         .SelectMany(response => new[] { response.Body, response.Stderr }.OfType<string>().Concat(response.Files ?? []).Concat(response.Log ?? []))
         .SelectMany(text => MillisecondsKey().Matches(text))
         .Select(match => match.Groups[1].Value)
+        // In the order they appear: each rule is judged with the noise to its left already explained.
         .Distinct(StringComparer.Ordinal)
-        .Order(StringComparer.Ordinal)
         .Select(key => new CatalogueRule(new ScrubRule($"Number under the JSON key '{key}': differed between two runs.", ["body"],
-            $@"(""{Regex.Escape(key)}""\s*:\s*)\d+(?:\.\d+)?", "${1}<ELAPSED>")));
+            $@"(""{Regex.Escape(key)}""\s*:\s*)-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", "${1}<ELAPSED>")));
 
-    [GeneratedRegex(@"""(\w*milliseconds)""\s*:\s*\d", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"""(\w*milliseconds)""\s*:\s*-?\d", RegexOptions.IgnoreCase)]
     private static partial Regex MillisecondsKey();
 
     // The rule for the steps where no rule already there does the same; null when none is left. Without this, a rule
@@ -312,7 +312,8 @@ public static partial class Behaviour
             return "(?!)";
         }
 
-        var path = string.Join(@"(?:\\{1,2}|/)", parts.Select(Regex.Escape));
+        // Not the start of a longer name: "shop-old" next to "shop" is another folder. A drive root ends in its separator.
+        var path = string.Join(@"(?:\\{1,2}|/)", parts.Select(Regex.Escape)) + (parts[^1].Length > 0 ? @"(?![\w-]|\.\w)" : "");
         // Windows does not tell letter case apart in a path, and programs print it in either.
         return OperatingSystem.IsWindows() ? $"(?i:{path})" : path;
     }
@@ -330,11 +331,14 @@ public static partial class Behaviour
         return $@"(?:\{sign}{offset:hh\:mm}|\{sign}{offset:hhmm})";
     }
 
-    private static string Pattern(ScrubRule rule) => rule.Pattern
-        .Replace(MachineNameToken, MachineName.Length >= 3 ? Regex.Escape(MachineName) : "(?!)", StringComparison.Ordinal)
-        .Replace(LocalOffsetToken, LocalOffset(), StringComparison.Ordinal)
-        .Replace(TempPathToken, Regex.Escape(Path.GetTempPath()), StringComparison.Ordinal)
-        .Replace(RepoPathToken, RepoPathPattern(), StringComparison.Ordinal);
+    private static string Pattern(ScrubRule rule)
+    {
+        var pattern = rule.Pattern
+            .Replace(MachineNameToken, MachineName.Length >= 3 ? Regex.Escape(MachineName) : "(?!)", StringComparison.Ordinal)
+            .Replace(LocalOffsetToken, LocalOffset(), StringComparison.Ordinal)
+            .Replace(TempPathToken, Regex.Escape(Path.GetTempPath()), StringComparison.Ordinal);
+        return pattern.Contains(RepoPathToken, StringComparison.Ordinal) ? pattern.Replace(RepoPathToken, RepoPathPattern(), StringComparison.Ordinal) : pattern;
+    }
 
     /// <summary>The offset the token stands for on this machine.</summary>
     public static TimeSpan LocalOffsetValue => LocalOffsetOverride.Value ?? TimeZoneInfo.Local.GetUtcOffset(DateTime.Now);
@@ -493,8 +497,6 @@ public static partial class Behaviour
             @"(?i)\b(took|in|after|elapsed:?|duration:?)\s+\d+(?:[.,]\d+)?\s?(ms|milliseconds?)\b", "${1} <ELAPSED>"), Matches),
         new(new ScrubRule("Duration in seconds a program reported (\"took 3 s\"): differed between two runs.", ["body"],
             @"(?i)\b(took|in|after|elapsed:?|duration:?)\s+\d+(?:[.,]\d+)?\s?(s|secs?|seconds?)\b", "${1} <ELAPSED>")),
-        new(new ScrubRule("Duration in milliseconds in parentheses (\"(57 ms)\"): differs on every run and every machine.", ["body"],
-            @"(?i)\(\d+(?:[.,]\d+)?\s?(?:ms|milliseconds?)\)", "(<ELAPSED>)"), Matches),
         new(new ScrubRule("GUID generated at run time.", ["body", "cookie", "header", "outgoing"],
             @"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "<GUID>")),
         new(new ScrubRule("Date and time rendered from the clock (ISO 8601).", ["body", "outgoing"],
@@ -506,10 +508,14 @@ public static partial class Behaviour
         // Only where two runs differ: a program prints a file's time in the same form, and that is not hidden without
         // being asked (record warns about a value near the clock that both runs agree on).
         new(new ScrubRule("Date and time written with a space, as a log line starts (\"2026-12-07 12:55:11.170\"): differed between two runs.", ["body", "outgoing"],
-            @"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}([.,]\d+)?", "<DATETIME>")),
+            @"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}([.,]\d+)?", "<DATETIME-SPACE>")),
         // After the clock rules, so that it only touches an offset next to a time they replaced. An offset that is
         // not the machine's own stays compared, and so does one after a time that is data.
         new(new ScrubRule("UTC offset of the machine's time zone after a local time: another machine can be in another time zone.", ["body", "outgoing"],
-            @"(<DATETIME(?:-12H|-24H)?>)( ?)" + LocalOffsetToken, "${1}${2}<LOCAL-OFFSET>"), ShowsLocalOffset),
+            @"(<DATETIME(?:-12H|-24H|-SPACE)?>)( ?)" + LocalOffsetToken, "${1}${2}<LOCAL-OFFSET>"), ShowsLocalOffset),
+        // Without a word that says it was measured it may be a setting ("polling every (5000 ms)"), so only where two runs differ.
+        // Last: whether a rule removes a difference is seen from the ends of a line, and by now the other noise is gone.
+        new(new ScrubRule("Duration in milliseconds in parentheses (\"(57 ms)\"): differed between two runs.", ["body"],
+            @"(?i)\(\d+(?:[.,]\d+)?\s?(?:ms|milliseconds?)\)", "(<ELAPSED>)")),
     ];
 }

@@ -242,7 +242,8 @@ public static partial class AppRun
 
     /// <summary>
     /// Replaces <c>{repo}</c> in an environment value by the folder of the repository, so that a config can point the
-    /// app at a folder inside whichever checkout it is run from (a profile folder, a data folder).
+    /// app at a folder inside whichever checkout it is run from (a profile folder, a data folder). Done to the value as
+    /// the config has it, before a captured value is filled in: what a program printed is never read as a token.
     /// </summary>
     private static string ExpandRepo(string value, string repoDirectory) =>
         value.Replace("{repo}", Path.TrimEndingDirectorySeparator(Path.GetFullPath(repoDirectory)), StringComparison.Ordinal);

@@ -365,12 +365,15 @@ public class ComparisonTests
 
     [Theory]
     // What a logger writes: the time with a space, with the machine's offset or none, and a duration in parentheses.
-    [InlineData("2026-12-07 12:55:11.170 +03:00 [INF] Started", "2026-12-07 12:55:14.902 +03:00 [INF] Started", "<DATETIME> <LOCAL-OFFSET> [INF] Started")]
-    [InlineData("2026-12-07 12:55:11.170 [INF] Started", "2026-12-07 12:55:14.902 [INF] Started", "<DATETIME> [INF] Started")]
-    [InlineData("2026-12-07 12:55:11,170 INFO Started", "2026-12-07 12:55:14,902 INFO Started", "<DATETIME> INFO Started")]
-    [InlineData("2026-12-07 12:55:11,170 +03:00 INFO Started", "2026-12-07 12:55:14,902 +03:00 INFO Started", "<DATETIME> <LOCAL-OFFSET> INFO Started")]
+    [InlineData("2026-12-07 12:55:11.170 +03:00 [INF] Started", "2026-12-07 12:55:14.902 +03:00 [INF] Started", "<DATETIME-SPACE> <LOCAL-OFFSET> [INF] Started")]
+    [InlineData("2026-12-07 12:55:11.170 [INF] Started", "2026-12-07 12:55:14.902 [INF] Started", "<DATETIME-SPACE> [INF] Started")]
+    [InlineData("2026-12-07 12:55:11,170 INFO Started", "2026-12-07 12:55:14,902 INFO Started", "<DATETIME-SPACE> INFO Started")]
+    [InlineData("2026-12-07 12:55:11,170 +03:00 INFO Started", "2026-12-07 12:55:14,902 +03:00 INFO Started", "<DATETIME-SPACE> <LOCAL-OFFSET> INFO Started")]
     [InlineData("Completed (659 ms)", "Completed (457 ms)", "Completed (<ELAPSED>)")]
     [InlineData("{\"durationMilliseconds\":28,\"items\":3}", "{\"durationMilliseconds\":31,\"items\":3}", "{\"durationMilliseconds\":<ELAPSED>,\"items\":3}")]
+    // A JSON number may have an exponent or a sign; nothing of it may be left to differ.
+    [InlineData("{\"elapsedMilliseconds\":1e-5}", "{\"elapsedMilliseconds\":2.5E-6}", "{\"elapsedMilliseconds\":<ELAPSED>}")]
+    [InlineData("{\"driftMilliseconds\":-3}", "{\"driftMilliseconds\":12}", "{\"driftMilliseconds\":<ELAPSED>}")]
     public void What_a_logger_writes_is_explained_by_proposed_rules(string first, string second, string recorded)
     {
         static Response Page(string line) => Html("log", 200, line);
@@ -401,6 +404,46 @@ public class ComparisonTests
         // A setting under a key of the same kind is not a measurement: only the key that differed is scrubbed.
         Assert.Single(Diff(recorded, Page("2026-12-09 08:00:00.001", 7, timeout: 500), rules));
         Assert.Single(Diff(recorded, Html("log", 200, recorded.Body!.Replace("2026-12-07 12:55:11.170", "2026-12-07T12:55:11.170")), rules));
+    }
+
+    [Fact]
+    public void A_time_that_changes_from_a_space_to_T_differs_also_where_both_forms_are_scrubbed()
+    {
+        static Response Page(string placed, string logged) => Html("order", 200, $"Placed {placed}\n{logged} [INF] Stored");
+        var recorded = Page("2026-12-07T12:55:11Z", "2026-12-07 12:55:11.170");
+        var rules = Behaviour.ProposeRules([recorded], [Page("2026-12-07T12:55:14Z", "2026-12-07 12:55:14.902")], []).Rules.ToArray();
+
+        Assert.Equal(["<DATETIME>", "<DATETIME-SPACE>"], rules.Select(rule => rule.Replace));
+        Assert.Empty(Diff(recorded, Page("2026-12-09T08:00:00Z", "2026-12-09 08:00:00.001"), rules));
+        // Each form has a placeholder of its own, so a line that moves from one to the other is still seen.
+        Assert.Single(Diff(recorded, Page("2026-12-09T08:00:00Z", "2026-12-09T08:00:00.001"), rules));
+    }
+
+    [Fact]
+    public void A_duration_in_parentheses_is_not_hidden_when_both_runs_agree()
+    {
+        // Nothing says it was measured: it may be a setting, and a changed setting must fail the gate.
+        Response[] run = [Html("start", 200, "polling every (5000 ms)")];
+
+        Assert.Empty(Behaviour.ProposeRules(run, run, []).Rules);
+    }
+
+    [Fact]
+    public void A_folder_whose_name_starts_like_the_repository_is_not_the_repository()
+    {
+        var rule = new ScrubRule("The app prints where it runs.", ["body"], Behaviour.RepoPathToken, "<REPO>");
+        var repo = Path.Combine(Path.GetTempPath(), "work", "shop");
+        try
+        {
+            Behaviour.RepoPath.Value = repo;
+            var view = Behaviour.View(Html("where", 200, $"old copy in {repo}-old, backup in {repo}.bak, data in {repo}/data. Run from {repo}."), [rule]);
+
+            Assert.Contains($"old copy in {repo}-old, backup in {repo}.bak, data in <REPO>/data. Run from <REPO>.", view.Lines);
+        }
+        finally
+        {
+            Behaviour.RepoPath.Value = null;
+        }
     }
 
     [Fact]
@@ -477,6 +520,19 @@ public class ComparisonTests
         Assert.EndsWith("[first difference at character 724 of 1036]", lines[1]);
         // Still cut: the head and the surroundings, not the whole line.
         Assert.True(lines[1].Length < 700, lines[1]);
+    }
+
+    [Fact]
+    public void A_long_line_that_only_grew_is_said_to_end_where_the_other_goes_on()
+    {
+        var recorded = "-" + new string('x', 900);
+        var output = new StringWriter();
+
+        Commands.WriteDiffs(output, [new StepDiff("step", [recorded, "+" + new string('x', 900) + " and more"])]);
+
+        var lines = output.ToString().ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.EndsWith("[ends here after 901 characters; the other line goes on]", lines[1]);
+        Assert.EndsWith("x and more [first difference at character 902 of 910]", lines[2]);
     }
 
     [Fact]

@@ -184,7 +184,7 @@ public static partial class AppRun
             }
 
             foreach (var (name, value) in (command.Environment ?? []).Select(pair => (pair.Key, ExpandRepo(expandStandIns(pair.Value), repoDirectory)))
-                .Concat((step.Environment ?? []).Select(pair => (pair.Key, ExpandRepo(expandStandIns(Fill(pair.Value, captured)), repoDirectory))))
+                .Concat((step.Environment ?? []).Select(pair => (pair.Key, expandStandIns(Fill(ExpandRepo(pair.Value, repoDirectory), captured)))))
                 .Concat((appEnvironment ?? new Dictionary<string, string>()).Select(pair => (pair.Key, pair.Value))))
             {
                 start.Environment[name] = value;
