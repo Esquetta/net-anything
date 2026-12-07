@@ -111,6 +111,21 @@ public class McpTests
     }
 
     [Fact]
+    public async Task Record_through_the_server_passes_on_the_request_to_keep_the_answers()
+    {
+        // An app without stand-ins: the option is refused before anything is started, which shows it arrived.
+        using var repo = new TargetRepo();
+        await Task.CompletedTask;
+        using var client = new Client(repo.Path);
+
+        var (text, isError) = client.Tool("record", new JsonObject { ["directory"] = repo.Path, ["keepAnswers"] = true });
+
+        Assert.Contains("--keep-answers is for an app with standIns", text);
+        Assert.True(isError);
+        Assert.False(File.Exists(Path.Combine(repo.Path, ".netanything", "recording.json")));
+    }
+
+    [Fact]
     public async Task Doctor_through_the_server_reports_on_the_folder_it_is_given()
     {
         using var repo = new TargetRepo();

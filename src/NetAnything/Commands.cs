@@ -160,7 +160,12 @@ public static partial class Commands
             throw new ToolException($"--keep-answers reuses the answers of an earlier recording, and there is none ({Workspace.FolderName}/outgoing.json and lock.json). Run 'net-anything record' without it first.");
         }
 
-        if (workspace.Lock.Files?.GetValueOrDefault("outgoing.json") != workspace.HashLockedFiles()["outgoing.json"])
+        if (workspace.Lock.Files?.GetValueOrDefault("outgoing.json") is not { } recorded)
+        {
+            throw new ToolException($"{Workspace.FolderName}/lock.json was written by an older version of the tool and does not say what the answers were. Record without --keep-answers.");
+        }
+
+        if (recorded != workspace.HashLockedFiles()["outgoing.json"])
         {
             throw new ToolException($"{Workspace.FolderName}/outgoing.json was changed after it was recorded. --keep-answers reuses the answers as the real services gave them: restore the file, or record without --keep-answers.");
         }

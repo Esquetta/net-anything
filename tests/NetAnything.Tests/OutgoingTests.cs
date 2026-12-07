@@ -240,6 +240,23 @@ public class OutgoingTests
     }
 
     [Fact]
+    public async Task Record_with_kept_answers_is_refused_when_the_lock_does_not_say_what_the_answers_were()
+    {
+        using var repo = new TargetRepo(withUpstream: true);
+        await repo.RecordAndCommit();
+        // As a lock of an older version: no entry for the answers.
+        var lockFile = System.Text.Json.Nodes.JsonNode.Parse(repo.Read(".netanything/lock.json"))!;
+        lockFile["files"]!.AsObject().Remove("outgoing.json");
+        repo.Write(".netanything/lock.json", lockFile.ToJsonString());
+
+        var (exitCode, output) = await repo.Run("", "record", "--keep-answers");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("lock.json was written by an older version", output);
+        Assert.Equal(1, repo.UpstreamCalls("/rate"));
+    }
+
+    [Fact]
     public async Task Record_with_kept_answers_is_refused_for_an_app_without_stand_ins()
     {
         using var repo = new TargetRepo();
