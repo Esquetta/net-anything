@@ -126,13 +126,33 @@ internal sealed class Driver : IDisposable
         }
     }
 
-    // The app's top-level windows, in a stable order: by title, then by the order the desktop gives.
+    // The app's top-level windows, in a stable order: by title, then by the order the desktop gives. Windows itself
+    // says which windows are the app's: asking UI Automation for the desktop's windows asks every window on it, and
+    // one of another app that is slow to answer (a game, an app that hangs) then holds up every step. A window with
+    // an owner (a dialog) is left out, as UI Automation has it inside its owner's.
     private List<AutomationElement> Windows()
     {
+        Doing = "reading the process tree";
         var tree = ProcessTree.Of(_root);
-        return [.. (Read(() => _automation.GetDesktop().FindAllChildren()) ?? [])
-            .Where(window => tree.Contains(Read(() => window.Properties.ProcessId.ValueOrDefault)))
+        Doing = "listing the windows of the desktop";
+        var handles = new List<IntPtr>();
+        EnumWindows((handle, _) =>
+        {
+            GetWindowThreadProcessId(handle, out var process);
+            if (IsWindowVisible(handle) && GetWindow(handle, Owner) == IntPtr.Zero && tree.Contains((int)process))
+            {
+                handles.Add(handle);
+            }
+
+            return true;
+        }, IntPtr.Zero);
+        Doing = "reading the app's windows";
+        List<AutomationElement> sorted = [.. handles
+            .Select(handle => Read(() => _automation.FromHandle(handle)))
+            .OfType<AutomationElement>()
             .OrderBy(window => Read(() => window.Name) ?? "", StringComparer.Ordinal)];
+        Doing = "";
+        return sorted;
     }
 
     private List<string> Snapshot(int maxDepth)
@@ -245,13 +265,18 @@ internal sealed class Driver : IDisposable
         var area = _screen.WorkingArea;
         foreach (var window in Windows())
         {
+            Doing = "reading the handle of a window of the app";
             var handle = Read(() => window.Properties.NativeWindowHandle.ValueOrDefault);
+            Doing = "reading the place of a window of the app";
             var bounds = Read(() => window.BoundingRectangle);
             if (handle != IntPtr.Zero && !area.Contains(new System.Drawing.Point(bounds.X + 1, bounds.Y + 1)))
             {
+                Doing = "asking Windows to move a window of the app";
                 SetWindowPos(handle, IntPtr.Zero, area.X + 40, area.Y + 40, 0, 0, NoSize | NoZOrder | NoActivate);
             }
         }
+
+        Doing = "";
     }
 
     // Brings the app to the front for an action that needs it, then gives the front back to whatever had it. Windows
@@ -414,6 +439,9 @@ internal sealed class Driver : IDisposable
 
     /// <summary>What an action is busy with, for the message when it does not finish.</summary>
     internal static volatile string Stage = "";
+
+    /// <summary>The call inside that stage that has not come back, where the stage names one.</summary>
+    internal static volatile string Doing = "";
 
     private Reply ActOnce(Request request)
     {
@@ -779,6 +807,19 @@ internal sealed class Driver : IDisposable
     private const uint NoSize = 0x0001;
     private const uint NoZOrder = 0x0004;
     private const uint NoActivate = 0x0010;
+
+    private delegate bool WindowSeen(IntPtr window, IntPtr state);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool EnumWindows(WindowSeen seen, IntPtr state);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr window);
+
+    private const uint Owner = 4;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr window, uint relation);
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);

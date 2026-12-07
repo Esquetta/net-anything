@@ -80,9 +80,37 @@ internal sealed class ShopForm : Form
     }
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
-        Application.Run(new ShopForm());
+        Application.Run(args is ["bystander"] ? new Bystander() : new ShopForm());
+    }
+}
+
+/// <summary>
+/// The window of some other app on the same desktop, one that is slow: asked for its UI Automation provider, which is
+/// what any reading of it through UI Automation starts with, it takes three seconds to answer.
+/// </summary>
+internal sealed class Bystander : Form
+{
+    private const int GetObject = 0x003D;
+
+    public Bystander()
+    {
+        Text = "Bystander";
+        Width = 240;
+        Height = 120;
+    }
+
+    protected override bool ShowWithoutActivation => true;
+
+    protected override void WndProc(ref Message message)
+    {
+        if (message.Msg == GetObject)
+        {
+            Thread.Sleep(3000);
+        }
+
+        base.WndProc(ref message);
     }
 }
