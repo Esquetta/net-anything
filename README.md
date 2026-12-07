@@ -31,7 +31,7 @@ FAIL
 - A recording committed together with app changes.
 - A test method that existed when you recorded and is now removed, skipped or ignored. Moving it to another file is fine; renaming it is not.
 - A recorded response line that shows up as a new string literal in changed C# code.
-- C# files that git ignores but the build would still compile.
+- C# files that git ignores but the build would still compile. The projects are asked which those are (`dotnet msbuild`, without building): an ignored file no project compiles, such as another checkout kept in an ignored folder, is left alone. When the projects cannot say (there is none, one does not evaluate, or the change edits a target, an import, a condition or a `Compile` item), every ignored C# file outside build output is refused.
 - Something already listening on the app's address: the tool only trusts a process it started.
 - A step that could not run, or an app that does not start. That is a failure, not a skip.
 
@@ -143,7 +143,8 @@ For a program you run from the command line, each step is one run of it:
 
 - Steps run in order, each a fresh process with the step's `args` after the start command's. They share the file system and the database, as requests share a cookie jar.
 - Compared per step: the exit code, standard output and standard error line by line, what changed in the folders in `files` (text files line by line, others by hash, deletions), and databases and calls to other services as for an HTTP app. An unhandled exception is compared by its type; its message, stack trace and the runtime's exit code are not.
-- The folders in `files` are put back as they were after every run, so two runs start from the same files and your working tree stays clean.
+- The folders in `files` are put back as they were after every run, so two runs start from the same files and your working tree stays clean. A file a program still holds open for writing, such as its log, is read as it is; one it shares with nobody is recorded as `could not be read`.
+- A `command` that is a relative path (`src/Cli/bin/Release/net8.0/Cli.exe`, with either kind of slash) is found from the start's `workingDirectory`, which is the repository by default. A bare name such as `dotnet` is found on the `PATH`. This holds for `build`, `start`, `resetDatabase` and a worker step's `run`, in every kind.
 - `build` runs once before the steps and its output is not recorded; `readyTimeoutSeconds` is how long it may take. Use it with `dotnet run --no-build`: `dotnet run` alone prints build warnings into the program's output.
 - Links (symbolic links, junctions) in those folders are never followed, and a link the program makes is removed as a link. If the tool is interrupted, it puts the folders back before it exits.
 - A step that runs longer than `stepTimeoutSeconds` fails.
@@ -211,7 +212,7 @@ A class library has no program of its own; its behaviour is what its public API 
 - Arguments are JSON. An overload is chosen by the number and kinds of the arguments; optional parameters may be left out. When two overloads fit, the step is refused until `signature` names the parameter types (as `calls` prints them, such as `Nullable<int>`).
 - Compared per call: the result as indented JSON (public properties and fields; the first 1000 items of a sequence, then the count and a hash of the rest), `out` and `ref` values, the type of an exception (not its message), and what the call printed. A result that cannot be written as JSON fails the step. Files, databases and calls to other services are compared as for console programs.
 - The culture is invariant unless a step sets `culture`. Steps share one process: static state and saved objects carry over.
-- A dependency the host cannot load fails the step. Packages are found through the library's `deps.json` in your NuGet folder; ASP.NET Core and Windows Desktop come from the installed runtime.
+- A dependency the host cannot load fails the step. Packages are found through the library's `deps.json` in your NuGet folder; ASP.NET Core and Windows Desktop come from the installed runtime. An assembly that is in the runtime and also in one of those packages (a library on .NET 8 that refers to a newer `System.Text.Json`) is loaded once, the newer copy, as in an app that uses the library.
 
 ### Desktop apps
 
@@ -368,7 +369,7 @@ Caught 3 of 12 planted changes.
 
 Each `MISSED` line is behaviour nobody is checking. Add a request that reaches it and record again.
 
-- Your working tree is not touched; the changes are made in a temporary `git worktree`.
+- Your working tree is not touched; the changes are made in a temporary clone of the last commit (`git clone --shared`, so `.git` is a folder there as in your checkout), which is removed afterwards. Files git does not track are not in it.
 - `--max <n>` sets how many changes are tried (default 20; each one starts the app once). `--in <folder>` limits them to one project. The same code always gets the same changes.
 - It only informs: the exit code is 0 and no gate is affected.
 - The copy runs against the same test database and port as `gate`, so do not run them at the same time.
