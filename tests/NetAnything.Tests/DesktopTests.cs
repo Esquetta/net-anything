@@ -94,6 +94,37 @@ public class DesktopTests
         Assert.False(Directory.Exists(Path.Combine(repo.Path, "out")));
     }
 
+    [WindowsFact]
+    public async Task A_slow_window_of_another_app_does_not_slow_the_steps()
+    {
+        // A window of another app that is slow to answer (a game, an app that hangs) held up every step when the tool
+        // listed the desktop's windows through UI Automation, which asks each of them: these two steps took 90 seconds.
+        var start = new System.Diagnostics.ProcessStartInfo(App("net8.0-windows")) { UseShellExecute = false };
+        start.ArgumentList.Add("bystander");
+        using var bystander = System.Diagnostics.Process.Start(start)!;
+        try
+        {
+            bystander.WaitForInputIdle();
+            using var repo = DesktopRepo("""
+                [
+                  { "id": "type-mug", "type": "NameBox", "text": "Mug" },
+                  { "id": "add-mug", "click": "AddButton" }
+                ]
+                """);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+
+            var (exitCode, output) = await repo.Run("", "record");
+
+            Assert.True(exitCode == 0, output);
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(45), $"record took {watch.Elapsed.TotalSeconds:0} seconds");
+        }
+        finally
+        {
+            bystander.Kill();
+            bystander.WaitForExit();
+        }
+    }
+
     [WindowsTheory]
     [InlineData("desk-list", "add-mug", "listitem \"Mug (1)\"")]
     [InlineData("desk-file", "save", "+file: out/order.txt: gift: maybe")]
