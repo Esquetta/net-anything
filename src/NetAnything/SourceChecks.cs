@@ -253,22 +253,27 @@ public static partial class SourceChecks
 
     private const string ProjectFiles = ":(icase)*.*proj";
 
-    // Files that decide what a build compiles.
-    private static readonly string[] BuildFiles = [ProjectFiles, ":(icase)*.props", ":(icase)*.targets", ":(icase)*.projitems", ":(icase)*.rsp"];
+    // Files that decide what a build compiles: projects, what they import, and the solutions that name the projects to build.
+    private static readonly string[] BuildFiles =
+    [
+        ProjectFiles, ":(icase)*.props", ":(icase)*.targets", ":(icase)*.projitems", ":(icase)*.rsp", ":(icase)*.user",
+        ":(icase)*.sln", ":(icase)*.slnx", ":(icase)*.slnf",
+    ];
 
     private static readonly string[] Configurations = ["Debug", "Release"];
 
     /// <summary>
     /// The files the projects compile, by full path, as MSBuild evaluates them: every project git shows and every
     /// project those refer to, for each target framework, in Debug and in Release. Null, with the reason, when that
-    /// cannot be relied on: no project, a project that does not evaluate, or a change that edits what is compiled in
-    /// a way evaluation does not show (an item a target adds while the build runs, a condition, an import).
+    /// cannot be relied on: no project, a project that does not evaluate, a project that imports a file git ignores
+    /// (a target in it can add to what is compiled while the build runs, which evaluation does not show), or a change
+    /// to a build file that is more than a new target framework or package version.
     /// </summary>
     private static (HashSet<string>? Compiled, string Unknown) CompiledSources(string repo, string? baseCommit)
     {
         if (baseCommit is not null && ChangedBuildFile(repo, baseCommit) is { } changed)
         {
-            return (null, $"this change edits what is compiled in {changed}");
+            return (null, $"this change edits what is built in {changed}");
         }
 
         string[] wave = [.. Paths(repo, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ProjectFiles])
@@ -278,7 +283,9 @@ public static partial class SourceChecks
             return (null, "there is no project to ask whether it is");
         }
 
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repo)) + Path.DirectorySeparatorChar;
         var compiled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var imported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seen = new HashSet<string>(wave, StringComparer.OrdinalIgnoreCase);
         while (wave.Length > 0)
         {
@@ -288,43 +295,78 @@ public static partial class SourceChecks
                 return (null, $"{Path.GetRelativePath(repo, failed.Project).Replace('\\', '/')} could not be evaluated");
             }
 
-            compiled.UnionWith(evaluated.SelectMany(result => result.Items!.Value.Compiled));
-            wave = [.. evaluated.SelectMany(result => result.Items!.Value.References).Where(seen.Add)];
+            compiled.UnionWith(evaluated.SelectMany(result => result.Items!.Compiled));
+            imported.UnionWith(evaluated.SelectMany(result => result.Items!.Imports));
+            wave = [.. evaluated.SelectMany(result => result.Items!.References).Where(seen.Add)];
         }
 
-        return (compiled, "");
+        // What restore writes into obj/ is imported by every project and ignored in every repository.
+        var hiddenImport = imported.Where(file => file.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+            .Select(file => Path.GetRelativePath(repo, file).Replace('\\', '/'))
+            .FirstOrDefault(path => !IsBuildOutput(repo, path) && Git.Run(repo, "check-ignore", "-q", "--", path).ExitCode != 1);
+        return hiddenImport is null ? (compiled, "") : (null, $"a project imports {hiddenImport}, which git ignores too");
     }
 
+    private sealed record Evaluation(string[] Frameworks, List<string> Compiled, List<string> References, List<string> Imports);
+
     // Null when any evaluation of the project fails.
-    private static (List<string> Compiled, List<string> References)? Evaluate(string project)
+    private static Evaluation? Evaluate(string project)
     {
         // A project with several target frameworks has no items until one of them is chosen.
-        var frameworks = EvaluateOnce(project, Configurations[0], null)?.Frameworks;
-        if (frameworks is null)
+        if (EvaluateOnce(project, Configurations[0], null) is not { } first)
         {
             return null;
         }
 
-        var compiled = new List<string>();
-        var references = new List<string>();
-        foreach (var framework in frameworks.Length == 0 ? new string?[] { null } : frameworks)
+        var all = new Evaluation(first.Frameworks, [], [], []);
+        foreach (var framework in first.Frameworks.Length == 0 ? new string?[] { null } : first.Frameworks)
         {
             foreach (var configuration in Configurations)
             {
-                if (EvaluateOnce(project, configuration, framework) is not { } items)
+                var one = framework is null && configuration == Configurations[0] ? first : EvaluateOnce(project, configuration, framework);
+                if (one is null)
                 {
                     return null;
                 }
 
-                compiled.AddRange(items.Compiled);
-                references.AddRange(items.References);
+                all.Compiled.AddRange(one.Compiled);
+                all.References.AddRange(one.References);
+                all.Imports.AddRange(one.Imports);
             }
         }
 
-        return (compiled, references);
+        return all;
     }
 
-    private static (string[] Frameworks, List<string> Compiled, List<string> References)? EvaluateOnce(string project, string configuration, string? framework)
+    private static Evaluation? EvaluateOnce(string project, string configuration, string? framework)
+    {
+        string[] properties = [$"-p:Configuration={configuration}", .. framework is null ? Array.Empty<string>() : [$"-p:TargetFramework={framework}"]];
+        try
+        {
+            if (MsBuild(project, ["-getProperty:TargetFrameworks", "-getItem:Compile", "-getItem:ProjectReference", .. properties]) is not { } answer
+                || MsBuild(project, ["-preprocess", .. properties]) is not { } preprocessed)
+            {
+                return null;
+            }
+
+            using var result = System.Text.Json.JsonDocument.Parse(answer);
+            var items = result.RootElement.GetProperty("Items");
+            List<string> FullPaths(string kind) => [.. items.GetProperty(kind).EnumerateArray().Select(item => Path.GetFullPath(item.GetProperty("FullPath").GetString()!))];
+            var frameworks = result.RootElement.GetProperty("Properties").GetProperty("TargetFrameworks").GetString() ?? "";
+            // The project written out with everything it imports; each imported file is named on a line of its own.
+            List<string> imports = [.. preprocessed.Split('\n').Select(line => line.Trim())
+                .Where(line => line.Length > 0 && line[0] != '<' && line.IndexOfAny(Path.GetInvalidPathChars()) < 0 && Path.IsPathFullyQualified(line) && File.Exists(line))
+                .Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase)];
+            return new Evaluation(frameworks.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), FullPaths("Compile"), FullPaths("ProjectReference"), imports);
+        }
+        catch (Exception error) when (error is System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or IOException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    // What 'dotnet msbuild' prints for the project without building it; null when it fails or takes too long.
+    private static string? MsBuild(string project, string[] args)
     {
         var start = new System.Diagnostics.ProcessStartInfo("dotnet")
         {
@@ -336,9 +378,7 @@ public static partial class SourceChecks
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        string[] args = ["msbuild", project, "-nologo", "-getProperty:TargetFrameworks", "-getItem:Compile", "-getItem:ProjectReference", $"-p:Configuration={configuration}",
-            .. framework is null ? Array.Empty<string>() : [$"-p:TargetFramework={framework}"]];
-        foreach (var arg in args)
+        foreach (var arg in (string[])["msbuild", project, "-nologo", .. args])
         {
             start.ArgumentList.Add(arg);
         }
@@ -358,37 +398,34 @@ public static partial class SourceChecks
                 return null;
             }
 
-            if (process.ExitCode != 0)
-            {
-                return null;
-            }
-
-            using var result = System.Text.Json.JsonDocument.Parse(reading.GetAwaiter().GetResult());
-            var items = result.RootElement.GetProperty("Items");
-            List<string> FullPaths(string kind) => [.. items.GetProperty(kind).EnumerateArray().Select(item => Path.GetFullPath(item.GetProperty("FullPath").GetString()!))];
-            var frameworks = result.RootElement.GetProperty("Properties").GetProperty("TargetFrameworks").GetString() ?? "";
-            return (frameworks.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), FullPaths("Compile"), FullPaths("ProjectReference"));
+            return process.ExitCode == 0 ? reading.GetAwaiter().GetResult() : null;
         }
-        catch (Exception error) when (error is System.ComponentModel.Win32Exception or System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or IOException or ArgumentException)
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
             return null;
         }
     }
 
-    // The first build file whose change since the recorded commit touches what evaluation cannot show.
+    /// <summary>
+    /// The first build file changed since the recorded commit by more than what an upgrade needs and evaluation still
+    /// shows in full: a target framework, a language version, a package version, a comment. Any other changed line (a
+    /// target, an import, a condition, an SDK, a project added to a solution) may add to what a build compiles.
+    /// </summary>
     private static string? ChangedBuildFile(string repo, string baseCommit)
     {
         foreach (var path in Paths(repo, ["diff", "--no-renames", "--name-only", "-z", baseCommit, "--", .. BuildFiles]))
         {
-            var (exitCode, diff) = Git.Run(repo, "diff", "--no-renames", "-U0", baseCommit, "--", path);
-            if (exitCode != 0 || diff.Split('\n').Any(line => line.Length > 0 && line[0] is '+' or '-' && DecidesWhatIsCompiled().IsMatch(line)))
+            var (exitCode, diff) = Git.Run(repo, "diff", "--no-renames", "--no-color", "-U0", baseCommit, "--", path);
+            // The file's own header comes before the first "@@"; after it, a line with + or - in front is a changed line.
+            var changed = diff.Split('\n').SkipWhile(line => !line.StartsWith("@@", StringComparison.Ordinal))
+                .Where(line => line.Length > 0 && line[0] is '+' or '-').Select(line => line[1..]).ToList();
+            if (exitCode != 0 || changed.Count == 0 || !changed.All(line => HarmlessBuildLine().IsMatch(line)))
             {
                 return path;
             }
         }
 
-        return Paths(repo, ["ls-files", "--others", "--exclude-standard", "-z", "--", .. BuildFiles])
-            .FirstOrDefault(path => CurrentVersion(repo, path) is not { } text || DecidesWhatIsCompiled().IsMatch(text));
+        return Paths(repo, ["ls-files", "--others", "--exclude-standard", "-z", "--", .. BuildFiles]).FirstOrDefault();
     }
 
     private static SyntaxNode? Parse(string? code) => code is null ? null : CSharpSyntaxTree.ParseText(code).GetRoot();
@@ -416,8 +453,9 @@ public static partial class SourceChecks
     [GeneratedRegex(@"<[A-Z0-9-]+>")]
     private static partial Regex ScrubPlaceholder();
 
-    [GeneratedRegex(@"Compile|<Target[\s>]|<Import|<UsingTask|Condition", RegexOptions.IgnoreCase)]
-    private static partial Regex DecidesWhatIsCompiled();
+    // A whole line that is blank, a comment, a target framework, a language version or a package with its version, with no property in it.
+    [GeneratedRegex(@"^\s*(?:<!--(?:(?!--).)*-->|<(TargetFrameworks?|LangVersion)>[^<>$]*</\1>|<Package(?:Reference|Version)\s+(?:Include|Update)=""[^""<>$]*""\s+Version=""[^""<>$]*""\s*/>)?\s*$")]
+    private static partial Regex HarmlessBuildLine();
 
     [GeneratedRegex(@"^(?:stdout: |stderr: |result: |file: [^:]+: )")]
     private static partial Regex ConsolePrefix();

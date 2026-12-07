@@ -31,7 +31,7 @@ FAIL
 - A recording committed together with app changes.
 - A test method that existed when you recorded and is now removed, skipped or ignored. Moving it to another file is fine; renaming it is not.
 - A recorded response line that shows up as a new string literal in changed C# code.
-- C# files that git ignores but the build would still compile. The projects are asked which those are (`dotnet msbuild`, without building): an ignored file no project compiles, such as another checkout kept in an ignored folder, is left alone. When the projects cannot say (there is none, one does not evaluate, or the change edits a target, an import, a condition or a `Compile` item), every ignored C# file outside build output is refused.
+- C# files that git ignores but the build would still compile. The projects are asked which those are (`dotnet msbuild`, without building): an ignored file no project compiles, such as another checkout kept in an ignored folder, is left alone. When the projects cannot say, every ignored C# file outside build output is refused: there is no project, one does not evaluate, one imports a file git ignores, or the change edits a project, an imported file or a solution by more than a target framework, a language version, a package version or a comment.
 - Something already listening on the app's address: the tool only trusts a process it started.
 - A step that could not run, or an app that does not start. That is a failure, not a skip.
 
