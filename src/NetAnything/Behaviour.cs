@@ -168,20 +168,28 @@ public static partial class Behaviour
                     || (candidate.AlsoWhen is not null && (candidate.AlsoWhen(candidate.Rule, pair.First) || candidate.AlsoWhen(candidate.Rule, pair.Second))))
                 .Select(pair => pair.First.StepId)
                 .ToArray();
-            if (steps.Length > 0)
+            if (NotYetCovered(candidate.Rule with { Steps = steps }, rules) is { } rule)
             {
-                var rule = candidate.Rule with { Steps = steps };
                 rules.Add(rule);
                 proposed.Add(rule);
             }
         }
 
-        var clockColumns = ClockColumnRules(first, second).ToList();
+        var clockColumns = ClockColumnRules(first, second).Select(rule => NotYetCovered(rule, existing)).OfType<ScrubRule>().ToList();
         rules.AddRange(clockColumns);
         proposed.AddRange(clockColumns);
 
         var unexplained = Diff(Views(first, rules, compare), Views(second, rules, compare)).Select(diff => diff.StepId).ToList();
         return new RuleProposal(proposed, unexplained);
+    }
+
+    // The rule for the steps where no rule already there does the same; null when none is left. Without this, a rule
+    // proposed for what both runs show (the clock, the machine name) would be added again by every record.
+    private static ScrubRule? NotYetCovered(ScrubRule rule, IReadOnlyList<ScrubRule> rules)
+    {
+        var same = rules.Where(other => !other.Incomparable && other.Pattern == rule.Pattern && other.Replace == rule.Replace && rule.In.All(other.In.Contains)).ToList();
+        string[] steps = [.. (rule.Steps ?? []).Where(step => !same.Any(other => other.Steps is null || other.Steps.Contains(step)))];
+        return steps.Length > 0 ? rule with { Steps = steps } : null;
     }
 
     /// <param name="current">True for the run being judged against a recording; see <see cref="CrossStack.IsServerMade"/>.</param>

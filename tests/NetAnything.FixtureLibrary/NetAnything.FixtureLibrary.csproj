@@ -8,4 +8,9 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
+  <!-- A package newer than the copy the .NET 8 runtime carries, as a library has that takes a serializer fix early. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <PackageReference Include="System.Text.Json" Version="10.0.0" />
+  </ItemGroup>
+
 </Project>

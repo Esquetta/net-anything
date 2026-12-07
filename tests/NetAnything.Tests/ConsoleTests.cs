@@ -65,6 +65,54 @@ public class ConsoleTests
         Assert.Equal("", repo.GitOutput("status", "--porcelain"));
     }
 
+    [Fact]
+    public async Task Recording_again_adds_no_rule_that_is_already_in_the_file()
+    {
+        using var repo = ConsoleRepo();
+        var (firstExit, firstOutput) = await repo.Run("", "record");
+        Assert.True(firstExit == 0, firstOutput);
+        var rules = repo.Read(".netanything/scrub.json");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.True(exitCode == 0, output);
+        Assert.Contains("\"why\"", rules);
+        Assert.Equal(rules, repo.Read(".netanything/scrub.json"));
+        Assert.DoesNotContain("new scrub rule", output);
+    }
+
+    private static string Script(TargetRepo repo, string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            repo.Write(path + ".cmd", "@echo script says %1\r\n");
+            return path + ".cmd";
+        }
+
+        repo.Write(path + ".sh", "#!/bin/sh\necho \"script says $1\"\n");
+        File.SetUnixFileMode(Path.Combine(repo.Path, path + ".sh"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return path + ".sh";
+    }
+
+    [Theory]
+    // From the repository, written with forward slashes; and from the start's own working directory.
+    [InlineData("tools/bin/hello", null)]
+    [InlineData("bin/hello", "tools")]
+    public async Task A_relative_command_is_found_from_its_working_directory(string command, string? workingDirectory)
+    {
+        using var repo = new TargetRepo();
+        var script = Path.GetFileName(Script(repo, "tools/bin/hello"));
+        var start = $$"""{ "command": "{{Path.GetDirectoryName(command)!.Replace('\\', '/')}}/{{script}}"{{(workingDirectory is null ? "" : $", \"workingDirectory\": \"{workingDirectory}\"")}} }""";
+        repo.Write(".netanything/config.json", $$"""{ "kind": "console", "build": {{start}}, "start": {{start}} }""");
+        repo.Write(".netanything/requests.json", """[ { "id": "hello", "args": ["Mug"] } ]""");
+        repo.Commit("a program started by a relative path");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.True(exitCode == 0, output);
+        Assert.Contains("stdout: script says Mug", repo.Read(".netanything/recording.json"));
+    }
+
     [Theory]
     [InlineData("cli-output", "greet", "+stdout: Hi, Mug!")]
     [InlineData("cli-exit", "check-small", "+exit-code: 3")]

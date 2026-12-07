@@ -233,13 +233,21 @@ public static partial class AppRun
         }
     }
 
+    // A relative path to a program is found from the command's working directory, as from a shell there; the system
+    // would look from the tool's own. A bare name such as "dotnet" is left to PATH.
+    private static string FromWorkingDirectory(string command, string workingDirectory) =>
+        !Path.IsPathRooted(command) && command.AsSpan().IndexOfAny(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) >= 0
+            ? Path.GetFullPath(Path.Combine(workingDirectory, command))
+            : command;
+
     private static Process Start(StartConfig command, Config config, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment, Func<string, string> expandStandIns, AppOutput? printed = null, Action<string>? onLine = null)
     {
         string Expand(string value) => expandStandIns(value.Replace("{baseUrl}", config.BaseUrl ?? ""));
 
-        var start = new ProcessStartInfo(command.Command)
+        var workingDirectory = Path.GetFullPath(Path.Combine(repoDirectory, command.WorkingDirectory ?? "."));
+        var start = new ProcessStartInfo(FromWorkingDirectory(command.Command, workingDirectory))
         {
-            WorkingDirectory = Path.GetFullPath(Path.Combine(repoDirectory, command.WorkingDirectory ?? ".")),
+            WorkingDirectory = workingDirectory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             // No terminal: a command that asks for confirmation must fail, not wait for an answer.

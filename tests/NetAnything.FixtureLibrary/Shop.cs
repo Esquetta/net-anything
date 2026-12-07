@@ -88,6 +88,18 @@ public static class Text
     public static string Kind(int? count) => $"nullable {count}";
 
     public static Graph<int> NewGraph() => new();
+
+    // Takes whatever JSON the caller has and keeps it, as a library does with a tool's arguments.
+    public static Plan PlanFrom(object arguments) =>
+        new() { Arguments = System.Text.Json.JsonSerializer.SerializeToElement(arguments), Confirmed = true };
+}
+
+public sealed class Plan
+{
+    public System.Text.Json.JsonElement Arguments { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Confirmed { get; init; }
 }
 
 // A type nested in a generic one: generic itself, with no mark of that in its name.

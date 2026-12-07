@@ -3,6 +3,7 @@ using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace NetAnything;
 
@@ -29,6 +30,7 @@ public static partial class AppRun
         var files = new WatchedFiles(workspace.RepoDirectory, config.Files ?? []);
         var printed = new AppOutput();
         Process? host = null;
+        string? packageList = null;
         Watched.TryAdd(files, 0);
         try
         {
@@ -36,7 +38,7 @@ public static partial class AppRun
             lock (RestoreGate)
             {
                 ThrowIfStopping();
-                host = StartHost(runtime, assembly, workspace.RepoDirectory, appEnvironment, standIns, printed, mark);
+                host = StartHost(runtime, assembly, workspace.RepoDirectory, appEnvironment, standIns, printed, mark, out packageList);
                 _running = host;
             }
 
@@ -161,6 +163,7 @@ public static partial class AppRun
             }
 
             host?.Dispose();
+            DeletePackageList(packageList);
         }
     }
 
@@ -178,16 +181,22 @@ public static partial class AppRun
 
         await BuildAsync(workspace, config, appEnvironment);
         var assembly = LibraryAssembly(workspace, config, changedApp: false);
-        var start = HostStart(config.Runtime ?? TargetFramework(assembly), assembly, workspace.RepoDirectory, appEnvironment);
-        start.ArgumentList.Insert(1, codeOnly ? "--list-code" : "--list");
-        using var host = Process.Start(start) ?? throw new ToolException("The call host did not start.");
-        host.StandardInput.Close();
-        var output = await host.StandardOutput.ReadToEndAsync();
-        var errors = await host.StandardError.ReadToEndAsync();
-        await host.WaitForExitAsync();
-        return host.ExitCode == 0
-            ? output.ReplaceLineEndings("\n").TrimEnd('\n').Split('\n')
-            : throw new ToolException($"The call host could not read the library: {errors.Trim()}");
+        var start = HostStart(config.Runtime ?? TargetFramework(assembly), assembly, workspace.RepoDirectory, appEnvironment, out var packageList, codeOnly ? "--list-code" : "--list");
+        try
+        {
+            using var host = Process.Start(start) ?? throw new ToolException("The call host did not start.");
+            host.StandardInput.Close();
+            var output = await host.StandardOutput.ReadToEndAsync();
+            var errors = await host.StandardError.ReadToEndAsync();
+            await host.WaitForExitAsync();
+            return host.ExitCode == 0
+                ? output.ReplaceLineEndings("\n").TrimEnd('\n').Split('\n')
+                : throw new ToolException($"The call host could not read the library: {errors.Trim()}");
+        }
+        finally
+        {
+            DeletePackageList(packageList);
+        }
     }
 
     private static string LibraryAssembly(Workspace workspace, Config config, bool changedApp)
@@ -235,7 +244,8 @@ public static partial class AppRun
         throw new ToolException($"{Path.GetFileName(assemblyPath)} does not say which runtime it targets. Set runtime (and runtimeAfter) in {Workspace.FolderName}/config.json, such as net8.0.");
     }
 
-    private static ProcessStartInfo HostStart(string runtime, string assembly, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment)
+    /// <param name="packageList">A temporary file the host is started with, to delete once it has exited; see <see cref="PackageList"/>.</param>
+    private static ProcessStartInfo HostStart(string runtime, string assembly, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment, out string? packageList, string? mode = null)
     {
         var host = Path.Combine(AppContext.BaseDirectory, "callhost", runtime, "net-anything-callhost.dll");
         if (!File.Exists(host))
@@ -257,7 +267,26 @@ public static partial class AppRun
             UseShellExecute = false,
             CreateNoWindow = true,
         };
+        // An app has one copy of an assembly: the newer of the runtime's own and a package's. The host gets the same
+        // when the runtime is told about the library's packages before it starts; the host then shares its copy with
+        // the library instead of each loading one (Library.Unified in the call host).
+        packageList = null;
+        if (PackageList(assembly, appEnvironment) is var (list, folder))
+        {
+            packageList = list;
+            string[] hostOptions = ["exec", "--additional-deps", list, "--additionalprobingpath", folder];
+            foreach (var option in hostOptions)
+            {
+                start.ArgumentList.Add(option);
+            }
+        }
+
         start.ArgumentList.Add(host);
+        if (mode is not null)
+        {
+            start.ArgumentList.Add(mode);
+        }
+
         start.ArgumentList.Add(assembly);
         foreach (var (name, value) in appEnvironment ?? new Dictionary<string, string>())
         {
@@ -270,9 +299,88 @@ public static partial class AppRun
         return start;
     }
 
-    private static Process StartHost(string runtime, string assembly, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment, StandIns standIns, AppOutput printed, string mark)
+    /// <summary>
+    /// The managed assemblies of the packages in the library's deps.json, written as a deps.json of their own for the
+    /// runtime host, with the NuGet package folder they are in (NUGET_PACKAGES, or ~/.nuget/packages). Only packages
+    /// whose files are all there: the host does not start when a listed file is missing. Null when there are none.
+    /// </summary>
+    private static (string File, string Folder)? PackageList(string assembly, IReadOnlyDictionary<string, string>? appEnvironment)
     {
-        var start = HostStart(runtime, assembly, repoDirectory, appEnvironment);
+        var depsFile = Path.ChangeExtension(assembly, ".deps.json");
+        if (!File.Exists(depsFile))
+        {
+            return null;
+        }
+
+        var folder = appEnvironment?.GetValueOrDefault("NUGET_PACKAGES") ?? Environment.GetEnvironmentVariable("NUGET_PACKAGES")
+            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
+        JsonNode? deps;
+        try
+        {
+            deps = JsonNode.Parse(File.ReadAllText(depsFile));
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        if (deps?["targets"] is not JsonObject targets || deps["libraries"] is not JsonObject libraries)
+        {
+            return null;
+        }
+
+        var keptTargets = new JsonObject();
+        var keptLibraries = new JsonObject();
+        foreach (var (targetName, target) in targets)
+        {
+            var kept = new JsonObject();
+            foreach (var (name, entry) in target as JsonObject ?? [])
+            {
+                if (libraries[name] is JsonObject library && library["type"]?.GetValue<string>() == "package" && library["path"]?.GetValue<string>() is { } path
+                    && entry?["runtime"] is JsonObject { Count: > 0 } runtime && runtime.All(asset => File.Exists(Path.Combine(folder, path, asset.Key))))
+                {
+                    kept[name] = new JsonObject { ["runtime"] = runtime.DeepClone() };
+                    keptLibraries[name] = library.DeepClone();
+                }
+            }
+
+            keptTargets[targetName] = kept;
+        }
+
+        if (keptLibraries.Count == 0)
+        {
+            return null;
+        }
+
+        var list = new JsonObject { ["targets"] = keptTargets, ["libraries"] = keptLibraries };
+        if (deps["runtimeTarget"] is { } runtimeTarget)
+        {
+            list["runtimeTarget"] = runtimeTarget.DeepClone();
+        }
+
+        var file = Path.Combine(Path.GetTempPath(), $"net-anything-packages-{Guid.NewGuid():N}.deps.json");
+        File.WriteAllText(file, list.ToJsonString());
+        return (file, folder);
+    }
+
+    private static void DeletePackageList(string? file)
+    {
+        try
+        {
+            if (file is not null)
+            {
+                File.Delete(file);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // A small file in the temporary folder; not worth failing a run that has its result.
+        }
+    }
+
+    private static Process StartHost(string runtime, string assembly, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment, StandIns standIns, AppOutput printed, string mark, out string? packageList)
+    {
+        var start = HostStart(runtime, assembly, repoDirectory, appEnvironment, out packageList);
         foreach (var name in start.Environment.Keys.ToList())
         {
             start.Environment[name] = standIns.Expand(start.Environment[name] ?? "");

@@ -127,7 +127,7 @@ public static partial class Commands
         compare?.Validate();
         output.WriteLine(RecordingLock.Verify(workspace, baseBranch));
         // The change is judged before the app is run: a gate must not pass on behaviour that was faked.
-        if (Refused(output, [.. SourceChecks.HiddenSources(workspace.RepoDirectory), .. SourceChecks.Violations(workspace, workspace.Lock.BaseCommit)]))
+        if (Refused(output, [.. SourceChecks.HiddenSources(workspace.RepoDirectory, workspace.Lock.BaseCommit), .. SourceChecks.Violations(workspace, workspace.Lock.BaseCommit)]))
         {
             return 1;
         }

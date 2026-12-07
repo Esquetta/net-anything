@@ -87,6 +87,25 @@ public class LibraryTests
     }
 
     [Fact]
+    public async Task A_package_newer_than_the_runtime_carries_is_one_copy_for_the_library_and_the_call()
+    {
+        // On .NET 8 the fixture refers to a System.Text.Json package newer than the runtime's own. An app has one copy
+        // of it, the newer; two would turn the argument into a foreign type and miss the library's [JsonIgnore].
+        using var repo = LibraryRepo(after: "net10.0", steps: """[ { "id": "plan", "call": "Shop.Lib.Text.PlanFrom", "args": [{ "item": "mug", "count": 2 }] } ]""");
+        var (recordExit, recordOutput) = await repo.Run("", "record");
+        Assert.True(recordExit == 0, recordOutput);
+        var recording = repo.Read(".netanything/recording.json");
+        repo.Commit("record behaviour");
+
+        var (exitCode, output) = await repo.Run("", "gate");
+
+        Assert.Contains("\\\"item\\\": \\\"mug\\\"", recording);
+        Assert.DoesNotContain("ValueKind", recording);
+        Assert.DoesNotContain("Confirmed", recording);
+        Assert.True(exitCode == 0, output);
+    }
+
+    [Fact]
     public async Task The_upgraded_library_is_called_on_its_own_runtime()
     {
         using var repo = LibraryRepo(after: "net10.0");

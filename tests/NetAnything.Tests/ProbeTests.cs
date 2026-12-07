@@ -90,6 +90,57 @@ public class ProbeTests
     }
 
     [Fact]
+    public async Task Probe_runs_an_app_that_looks_for_its_git_folder_and_removes_its_copy()
+    {
+        using var repo = RepoWithRealApp();
+        // As a tool that finds its repository root does: the nearest folder that holds a folder named .git, which a git
+        // worktree does not have. It also reads a file whose line ends depend on the repository's own git settings.
+        repo.Write("app/Program.cs", Program.Replace("app.Run();", """
+            app.MapGet("/git", () =>
+            {
+                for (var folder = new DirectoryInfo(Directory.GetCurrentDirectory()); folder is not null; folder = folder.Parent)
+                {
+                    if (Directory.Exists(Path.Combine(folder.FullName, ".git")))
+                    {
+                        return $"a folder, notes of {File.ReadAllBytes(Path.Combine(folder.FullName, "app", "notes.txt")).Length} bytes";
+                    }
+                }
+
+                return "no folder";
+            });
+            app.Run();
+            """));
+        repo.Write(".netanything/requests.json", """[ { "id": "git", "method": "GET", "path": "/git" } ]""");
+        repo.Write("app/notes.txt", "one\ntwo\n");
+        repo.Git("config", "core.autocrlf", "true");
+        repo.Commit("look for .git");
+        File.Delete(Path.Combine(repo.Path, "app", "notes.txt"));
+        repo.Git("checkout", "--", "app/notes.txt");
+        await repo.RecordAndCommit();
+        // A copy borrows this repository's objects, so it names this repository; other runs on the machine leave theirs.
+        bool IsCopyOfThisRepo(string folder)
+        {
+            try
+            {
+                return File.ReadAllText(Path.Combine(folder, ".git", "objects", "info", "alternates")).Contains(Path.GetFileName(repo.Path));
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+        }
+
+        var (exitCode, output) = await repo.Run("", "probe", "--max", "1");
+
+        Assert.Contains("a folder, notes of 10 bytes", repo.Read(".netanything/recording.json"));
+        Assert.True(exitCode == 0, output);
+        Assert.Contains("planted changes", output);
+        Assert.DoesNotContain(Directory.GetDirectories(Path.GetTempPath(), "net-anything-probe-*"), IsCopyOfThisRepo);
+        Assert.Equal("", repo.GitOutput("status", "--porcelain"));
+        Assert.Single(repo.GitOutput("worktree", "list").Split('\n', StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    [Fact]
     public async Task Probe_stops_when_the_unchanged_copy_does_not_pass_the_gate()
     {
         using var repo = RepoWithRealApp();

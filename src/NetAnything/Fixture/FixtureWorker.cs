@@ -25,6 +25,9 @@ public static class FixtureWorker
         private readonly string _variant = Environment.GetEnvironmentVariable(FixtureApp.VariantVariable) ?? "";
         private readonly string? _database = Environment.GetEnvironmentVariable(FixtureApp.DatabaseVariable);
         private readonly string? _upstream = Environment.GetEnvironmentVariable(FixtureApp.UpstreamVariable);
+        // With FIXTURE_JOURNAL set it keeps a log open for writing the way a logging library does: others may read it.
+        private readonly bool _keepsJournal = Environment.GetEnvironmentVariable("FIXTURE_JOURNAL") is not null;
+        private StreamWriter? _journal;
 
         protected override async Task ExecuteAsync(CancellationToken stopping)
         {
@@ -65,6 +68,12 @@ public static class FixtureWorker
 
             Directory.CreateDirectory("outbox");
             File.WriteAllText(Path.Combine("outbox", name + ".done"), _variant == "worker-file" ? $"handled {name}\n" : $"processed {name}\n");
+            if (_keepsJournal)
+            {
+                _journal ??= new StreamWriter(new FileStream(Path.Combine("outbox", "journal.log"), FileMode.Append, FileAccess.Write, FileShare.Read)) { AutoFlush = true, NewLine = "\n" };
+                _journal.WriteLine($"journal {name}");
+            }
+
             File.Delete(file);
             if (name == "bad")
             {
@@ -77,6 +86,7 @@ public static class FixtureWorker
         public override async Task StopAsync(CancellationToken cancellationToken)
         {
             await base.StopAsync(cancellationToken);
+            _journal?.Dispose();
             Directory.CreateDirectory("outbox");
             File.WriteAllText(Path.Combine("outbox", "shutdown.txt"), _variant == "worker-stop" ? "stopped\n" : "stopped cleanly\n");
         }

@@ -211,6 +211,25 @@ public class ComparisonTests
     }
 
     [Fact]
+    public void A_rule_that_is_already_there_is_not_proposed_again()
+    {
+        static Response Run(string id) =>
+            new(id, 200, new Dictionary<string, string> { ["x-served-by"] = "RECORDBOX-7" }, [], "<p>Mugs</p>");
+        Behaviour.MachineNameOverride.Value = "RECORDBOX-7";
+        Response[] run = [Run("home"), Run("items")];
+        var first = Behaviour.ProposeRules(run, run, []).Rules.ToArray();
+        var again = Behaviour.ProposeRules(run, run, first).Rules;
+        // A rule that covers one of the steps leaves only the other to propose.
+        var narrowed = Behaviour.ProposeRules(run, run, [.. first.Select(rule => rule with { Steps = ["home"] })]).Rules;
+        Behaviour.MachineNameOverride.Value = null;
+
+        Assert.NotEmpty(first);
+        Assert.Empty(again);
+        Assert.Equal(first.Length, narrowed.Count);
+        Assert.All(narrowed, rule => Assert.Equal(["items"], rule.Steps ?? []));
+    }
+
+    [Fact]
     public void A_clock_rule_keeps_the_format_around_the_value_comparable()
     {
         Response[] Run(string time) => [Html("order", 200, $"<p>Placed {time}</p>")];

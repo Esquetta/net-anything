@@ -36,13 +36,25 @@ public static partial class SourceChecks
     private static readonly string[] DisablingAttributes = ["Ignore", "Explicit"];
     private static readonly string[] DisablingArguments = ["Skip", "Ignore", "IgnoreReason", "Explicit"];
 
-    /// <summary>Source that the build would use but that git does not show, so no other check covers it.</summary>
-    public static IReadOnlyList<string> HiddenSources(string repo)
+    /// <summary>
+    /// Source that the build would use but that git does not show, so no other check covers it. Whether an ignored
+    /// file is compiled is asked of the projects; when they cannot say, it counts as compiled.
+    /// </summary>
+    /// <param name="baseCommit">The recorded commit, for a gate: a change to what the projects compile is then told apart.</param>
+    public static IReadOnlyList<string> HiddenSources(string repo, string? baseCommit = null)
     {
-        var hidden = Paths(repo, "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", AllCSharpFiles)
+        var ignored = Paths(repo, "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", AllCSharpFiles)
             .Where(path => !IsBuildOutput(repo, path))
-            .Select(path => $"{path} is hidden from git (ignored) but would still be compiled. Track it or remove it.")
             .ToList();
+        var hidden = new List<string>();
+        if (ignored.Count > 0)
+        {
+            var (compiled, unknown) = CompiledSources(repo, baseCommit);
+            hidden.AddRange(compiled is null
+                ? ignored.Select(path => $"{path} is hidden from git (ignored) and counts as compiled, because {unknown}. Track it or remove it.")
+                : ignored.Where(path => compiled.Contains(Path.GetFullPath(Path.Combine(repo, path))))
+                    .Select(path => $"{path} is hidden from git (ignored) but would still be compiled. Track it or remove it."));
+        }
 
         // "H path" is a normal tracked file; a lower-case tag is assume-unchanged, "S" is skip-worktree.
         hidden.AddRange(Paths(repo, "ls-files", "-v", "-z")
@@ -239,6 +251,198 @@ public static partial class SourceChecks
         return Directory.Exists(parent) && Directory.EnumerateFiles(parent, "*.*proj").Any();
     }
 
+    private const string ProjectFiles = ":(icase)*.*proj";
+
+    // Files that decide what a build compiles: projects, what they import, and the solutions that name the projects to build.
+    private static readonly string[] BuildFiles =
+    [
+        ProjectFiles, ":(icase)*.props", ":(icase)*.targets", ":(icase)*.projitems", ":(icase)*.rsp", ":(icase)*.user",
+        ":(icase)*.sln", ":(icase)*.slnx", ":(icase)*.slnf",
+    ];
+
+    private static readonly string[] Configurations = ["Debug", "Release"];
+
+    /// <summary>
+    /// The files the projects compile, by full path, as MSBuild evaluates them: every project git shows and every
+    /// project those refer to, for each target framework, in Debug and in Release. Null, with the reason, when that
+    /// cannot be relied on: no project, a project that does not evaluate, a project that imports a file git ignores
+    /// (a target in it can add to what is compiled while the build runs, which evaluation does not show), or a change
+    /// to a build file that is more than a new target framework or package version.
+    /// </summary>
+    private static (HashSet<string>? Compiled, string Unknown) CompiledSources(string repo, string? baseCommit)
+    {
+        if (baseCommit is not null && ChangedBuildFile(repo, baseCommit) is { } changed)
+        {
+            return (null, $"this change edits what is built in {changed}");
+        }
+
+        string[] wave = [.. Paths(repo, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ProjectFiles])
+            .Select(path => Path.GetFullPath(Path.Combine(repo, path))).Where(File.Exists)];
+        if (wave.Length == 0)
+        {
+            return (null, "there is no project to ask whether it is");
+        }
+
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repo)) + Path.DirectorySeparatorChar;
+        var compiled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var imported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(wave, StringComparer.OrdinalIgnoreCase);
+        while (wave.Length > 0)
+        {
+            var evaluated = wave.AsParallel().Select(project => (Project: project, Items: Evaluate(project))).ToList();
+            if (evaluated.FirstOrDefault(result => result.Items is null) is { Project: not null } failed)
+            {
+                return (null, $"{Path.GetRelativePath(repo, failed.Project).Replace('\\', '/')} could not be evaluated");
+            }
+
+            compiled.UnionWith(evaluated.SelectMany(result => result.Items!.Compiled));
+            imported.UnionWith(evaluated.SelectMany(result => result.Items!.Imports));
+            wave = [.. evaluated.SelectMany(result => result.Items!.References).Where(seen.Add)];
+        }
+
+        // What restore writes into obj/ is imported by every project and ignored in every repository.
+        var hiddenImport = imported.Where(file => file.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+            .Select(file => Path.GetRelativePath(repo, file).Replace('\\', '/'))
+            .FirstOrDefault(path => !IsBuildOutput(repo, path) && Git.Run(repo, "check-ignore", "-q", "--", path).ExitCode != 1);
+        // A build of a solution imports these by itself, from the solution's folder and those above it, and no
+        // project's evaluation shows them. The "*" also stands for the folders in front of the name.
+        hiddenImport ??= Paths(repo, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--",
+                ":(icase)*Directory.Solution.props", ":(icase)*Directory.Solution.targets", ":(icase)*.sln.targets", ":(icase)*.slnx.targets"])
+            .FirstOrDefault(path => !IsBuildOutput(repo, path));
+        return hiddenImport is null ? (compiled, "") : (null, $"a build imports {hiddenImport}, which git ignores too");
+    }
+
+    private sealed record Evaluation(string[] Frameworks, List<string> Compiled, List<string> References, List<string> Imports);
+
+    // Null when any evaluation of the project fails.
+    private static Evaluation? Evaluate(string project)
+    {
+        // A project with several target frameworks has no items until one of them is chosen.
+        if (EvaluateOnce(project, Configurations[0], null) is not { } first)
+        {
+            return null;
+        }
+
+        // What the project imports before a target framework is chosen counts too.
+        var all = new Evaluation(first.Frameworks, [], [], [.. first.Imports]);
+        foreach (var framework in first.Frameworks.Length == 0 ? new string?[] { null } : first.Frameworks)
+        {
+            foreach (var configuration in Configurations)
+            {
+                var one = framework is null && configuration == Configurations[0] ? first : EvaluateOnce(project, configuration, framework);
+                if (one is null)
+                {
+                    return null;
+                }
+
+                all.Compiled.AddRange(one.Compiled);
+                all.References.AddRange(one.References);
+                all.Imports.AddRange(one.Imports);
+            }
+        }
+
+        return all;
+    }
+
+    private static Evaluation? EvaluateOnce(string project, string configuration, string? framework)
+    {
+        string[] properties = [$"-p:Configuration={configuration}", .. framework is null ? Array.Empty<string>() : [$"-p:TargetFramework={framework}"]];
+        try
+        {
+            if (MsBuild(project, ["-getProperty:TargetFrameworks", "-getItem:Compile", "-getItem:ProjectReference", .. properties]) is not { } answer
+                || MsBuild(project, ["-preprocess", .. properties]) is not { } preprocessed)
+            {
+                return null;
+            }
+
+            using var result = System.Text.Json.JsonDocument.Parse(answer);
+            var items = result.RootElement.GetProperty("Items");
+            List<string> FullPaths(string kind) => [.. items.GetProperty(kind).EnumerateArray().Select(item => Path.GetFullPath(item.GetProperty("FullPath").GetString()!))];
+            var frameworks = result.RootElement.GetProperty("Properties").GetProperty("TargetFrameworks").GetString() ?? "";
+            // The project written out with everything it imports; each file is named on a line of its own, above a
+            // rule of "=". A name that is no file there (MSBuild writes "--" in a path as "__") leaves an import
+            // unknown, and so the whole evaluation.
+            var lines = preprocessed.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
+            List<string> named = [.. lines.Zip(lines.Skip(1)).Where(pair => pair.Second.StartsWith("=====", StringComparison.Ordinal)
+                && pair.First.IndexOfAny(Path.GetInvalidPathChars()) < 0 && Path.IsPathFullyQualified(pair.First)).Select(pair => pair.First)];
+            if (named.Count == 0 || !named.All(File.Exists))
+            {
+                return null;
+            }
+
+            List<string> imports = [.. named.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase)];
+            return new Evaluation(frameworks.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), FullPaths("Compile"), FullPaths("ProjectReference"), imports);
+        }
+        catch (Exception error) when (error is System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or IOException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    // What 'dotnet msbuild' prints for the project without building it; null when it fails or takes too long.
+    private static string? MsBuild(string project, string[] args)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo("dotnet")
+        {
+            WorkingDirectory = Path.GetDirectoryName(project)!,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        foreach (var arg in (string[])["msbuild", project, "-nologo", .. args])
+        {
+            start.ArgumentList.Add(arg);
+        }
+
+        start.Environment["DOTNET_NOLOGO"] = "1";
+        start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(start)!;
+            process.ErrorDataReceived += (_, _) => { };
+            process.BeginErrorReadLine();
+            process.StandardInput.Close();
+            var reading = process.StandardOutput.ReadToEndAsync();
+            if (!process.WaitForExit(TimeSpan.FromMinutes(2)))
+            {
+                process.Kill(entireProcessTree: true);
+                return null;
+            }
+
+            return process.ExitCode == 0 ? reading.GetAwaiter().GetResult() : null;
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The first build file changed since the recorded commit by more than what an upgrade needs and evaluation still
+    /// shows in full: a target framework, a language version, a package version, a comment. Any other changed line (a
+    /// target, an import, a condition, an SDK, a project added to a solution) may add to what a build compiles.
+    /// </summary>
+    private static string? ChangedBuildFile(string repo, string baseCommit)
+    {
+        foreach (var path in Paths(repo, ["diff", "--no-renames", "--name-only", "-z", baseCommit, "--", .. BuildFiles]))
+        {
+            // Git's own comparison: a diff program or text conversion set in the repository's config could print anything.
+            var (exitCode, diff) = Git.Run(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "-U0", baseCommit, "--", path);
+            // The file's own header comes before the first "@@"; after it, a line with + or - in front is a changed line.
+            var changed = diff.Split('\n').SkipWhile(line => !line.StartsWith("@@", StringComparison.Ordinal))
+                .Where(line => line.Length > 0 && line[0] is '+' or '-').Select(line => line[1..]).ToList();
+            if (exitCode != 0 || changed.Count == 0 || !changed.All(line => HarmlessBuildLine().IsMatch(line)))
+            {
+                return path;
+            }
+        }
+
+        return Paths(repo, ["ls-files", "--others", "--exclude-standard", "-z", "--", .. BuildFiles]).FirstOrDefault();
+    }
+
     private static SyntaxNode? Parse(string? code) => code is null ? null : CSharpSyntaxTree.ParseText(code).GetRoot();
 
     private static string? BaseVersion(string repo, string baseCommit, string path)
@@ -263,6 +467,10 @@ public static partial class SourceChecks
 
     [GeneratedRegex(@"<[A-Z0-9-]+>")]
     private static partial Regex ScrubPlaceholder();
+
+    // A whole line that is blank, a comment, a target framework, a language version or a package with its version, with no property in it.
+    [GeneratedRegex(@"^\s*(?:<!--(?:(?!--).)*-->|<(TargetFrameworks?|LangVersion)>[^<>$]*</\1>|<Package(?:Reference|Version)\s+(?:Include|Update)=""[^""<>$]*""\s+Version=""[^""<>$]*""\s*/>)?\s*$")]
+    private static partial Regex HarmlessBuildLine();
 
     [GeneratedRegex(@"^(?:stdout: |stderr: |result: |file: [^:]+: )")]
     private static partial Regex ConsolePrefix();
