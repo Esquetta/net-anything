@@ -135,6 +135,106 @@ public class SourceCheckTests
         Assert.Contains("src/Patch.cs is hidden from git", output);
     }
 
+    private static string Project(string more = "", string frameworks = "<TargetFramework>net10.0</TargetFramework>") =>
+        $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>{frameworks}</PropertyGroup>{more}</Project>";
+
+    // A repository with one project, and in ignored folders: an agent's worktree (a whole copy, project included), a
+    // folder of loose C# files, and another project.
+    private static TargetRepo RepoWithIgnoredSources(string project, string projectPath = "src/App/App.csproj")
+    {
+        var repo = new TargetRepo();
+        repo.Write(".gitignore", "bin/\nobj/\n.claude/\ntools-cache/\nhidden/\n");
+        repo.Write(projectPath, project);
+        repo.Write("src/App/Program.cs", "System.Console.WriteLine();");
+        repo.Commit("a project");
+        repo.Write(".claude/worktrees/foo/src/App/App.csproj", Project());
+        repo.Write(".claude/worktrees/foo/src/App/Program.cs", "System.Console.WriteLine();");
+        repo.Write(".claude/worktrees/foo/Loose.cs", "public static class Loose { }");
+        repo.Write("tools-cache/Other.cs", "public static class Other { }");
+        repo.Write("hidden/Hidden.csproj", Project());
+        repo.Write("hidden/Secret.cs", "public static class Secret { }");
+        return repo;
+    }
+
+    [Fact]
+    public async Task Ignored_source_that_no_project_compiles_is_accepted()
+    {
+        using var repo = RepoWithIgnoredSources(Project());
+        var (recordExit, recordOutput) = await repo.Run("", "record");
+        Assert.True(recordExit == 0, recordOutput);
+        repo.Commit("record behaviour");
+        repo.Git("switch", "-q", "-c", "upgrade");
+        repo.Write("src/App/App.csproj", Project(frameworks: "<TargetFramework>net11.0</TargetFramework>"));
+        repo.Commit("upgrade");
+
+        var (exitCode, output) = await repo.Run("", "gate");
+
+        Assert.True(exitCode == 0, output);
+    }
+
+    [Theory]
+    // A glob that reaches out of the project; the same under a condition on the configuration or on one target framework.
+    [InlineData("""<ItemGroup><Compile Include="../../tools-cache/**/*.cs" /></ItemGroup>""", "<TargetFramework>net10.0</TargetFramework>", "tools-cache/Other.cs")]
+    [InlineData("""<ItemGroup Condition="'$(Configuration)' == 'Release'"><Compile Include="../../tools-cache/**/*.cs" /></ItemGroup>""", "<TargetFramework>net10.0</TargetFramework>", "tools-cache/Other.cs")]
+    [InlineData("""<ItemGroup Condition="'$(TargetFramework)' == 'net9.0'"><Compile Include="../../tools-cache/**/*.cs" /></ItemGroup>""", "<TargetFrameworks>net9.0;net10.0</TargetFrameworks>", "tools-cache/Other.cs")]
+    // A project git does not show, built because a project it does show refers to it.
+    [InlineData("""<ItemGroup><ProjectReference Include="../../hidden/Hidden.csproj" /></ItemGroup>""", "<TargetFramework>net10.0</TargetFramework>", "hidden/Secret.cs")]
+    public async Task Ignored_source_that_a_project_compiles_is_still_refused(string items, string frameworks, string compiled)
+    {
+        using var repo = RepoWithIgnoredSources(Project(items, frameworks));
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains($"{compiled} is hidden from git (ignored) but would still be compiled", output);
+        Assert.DoesNotContain(".claude/worktrees", output);
+    }
+
+    [Fact]
+    public async Task Ignored_source_under_a_project_at_the_repository_root_is_still_refused()
+    {
+        using var repo = RepoWithIgnoredSources(Project(), projectPath: "App.csproj");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("tools-cache/Other.cs is hidden from git (ignored) but would still be compiled", output);
+        Assert.Contains("hidden/Secret.cs is hidden from git (ignored) but would still be compiled", output);
+    }
+
+    [Theory]
+    [InlineData("<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>")]
+    [InlineData("<Project Sdk=\"No.Such.Sdk\" />")]
+    public async Task Ignored_source_is_refused_when_a_project_cannot_be_evaluated(string project)
+    {
+        using var repo = RepoWithIgnoredSources(project);
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains(".claude/worktrees/foo/Loose.cs is hidden from git", output);
+        Assert.Contains("src/App/App.csproj could not be evaluated", output);
+    }
+
+    [Theory]
+    // What a target adds while the build runs, and what a new import or condition brings, cannot be seen beforehand.
+    [InlineData("""<Target Name="Extra" BeforeTargets="CoreCompile"><ItemGroup><Compile Include="../../tools-cache/Other.cs" /></ItemGroup></Target>""")]
+    [InlineData("""<Import Project="../../build/Extra.targets" Condition="Exists('../../build/Extra.targets')" />""")]
+    public async Task Ignored_source_is_refused_when_the_change_edits_what_the_projects_compile(string added)
+    {
+        using var repo = RepoWithIgnoredSources(Project());
+        await repo.RecordAndCommit();
+        repo.Git("switch", "-q", "-c", "upgrade");
+        repo.Write("src/App/App.csproj", Project(added));
+        repo.Commit("upgrade");
+
+        var (exitCode, output) = await repo.Run("", "gate");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("tools-cache/Other.cs is hidden from git", output);
+        Assert.Contains("src/App/App.csproj", output);
+    }
+
     private const string PastedItems = "public static class Items { public static string All() => \"[{\\\"id\\\":1,\\\"name\\\":\\\"Mug\\\",\\\"price\\\":8.50}]\"; }";
 
     private static async Task AssertRefused(TargetRepo repo, string expected)

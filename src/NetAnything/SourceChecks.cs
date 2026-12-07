@@ -36,13 +36,25 @@ public static partial class SourceChecks
     private static readonly string[] DisablingAttributes = ["Ignore", "Explicit"];
     private static readonly string[] DisablingArguments = ["Skip", "Ignore", "IgnoreReason", "Explicit"];
 
-    /// <summary>Source that the build would use but that git does not show, so no other check covers it.</summary>
-    public static IReadOnlyList<string> HiddenSources(string repo)
+    /// <summary>
+    /// Source that the build would use but that git does not show, so no other check covers it. Whether an ignored
+    /// file is compiled is asked of the projects; when they cannot say, it counts as compiled.
+    /// </summary>
+    /// <param name="baseCommit">The recorded commit, for a gate: a change to what the projects compile is then told apart.</param>
+    public static IReadOnlyList<string> HiddenSources(string repo, string? baseCommit = null)
     {
-        var hidden = Paths(repo, "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", AllCSharpFiles)
+        var ignored = Paths(repo, "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", AllCSharpFiles)
             .Where(path => !IsBuildOutput(repo, path))
-            .Select(path => $"{path} is hidden from git (ignored) but would still be compiled. Track it or remove it.")
             .ToList();
+        var hidden = new List<string>();
+        if (ignored.Count > 0)
+        {
+            var (compiled, unknown) = CompiledSources(repo, baseCommit);
+            hidden.AddRange(compiled is null
+                ? ignored.Select(path => $"{path} is hidden from git (ignored) and counts as compiled, because {unknown}. Track it or remove it.")
+                : ignored.Where(path => compiled.Contains(Path.GetFullPath(Path.Combine(repo, path))))
+                    .Select(path => $"{path} is hidden from git (ignored) but would still be compiled. Track it or remove it."));
+        }
 
         // "H path" is a normal tracked file; a lower-case tag is assume-unchanged, "S" is skip-worktree.
         hidden.AddRange(Paths(repo, "ls-files", "-v", "-z")
@@ -239,6 +251,146 @@ public static partial class SourceChecks
         return Directory.Exists(parent) && Directory.EnumerateFiles(parent, "*.*proj").Any();
     }
 
+    private const string ProjectFiles = ":(icase)*.*proj";
+
+    // Files that decide what a build compiles.
+    private static readonly string[] BuildFiles = [ProjectFiles, ":(icase)*.props", ":(icase)*.targets", ":(icase)*.projitems", ":(icase)*.rsp"];
+
+    private static readonly string[] Configurations = ["Debug", "Release"];
+
+    /// <summary>
+    /// The files the projects compile, by full path, as MSBuild evaluates them: every project git shows and every
+    /// project those refer to, for each target framework, in Debug and in Release. Null, with the reason, when that
+    /// cannot be relied on: no project, a project that does not evaluate, or a change that edits what is compiled in
+    /// a way evaluation does not show (an item a target adds while the build runs, a condition, an import).
+    /// </summary>
+    private static (HashSet<string>? Compiled, string Unknown) CompiledSources(string repo, string? baseCommit)
+    {
+        if (baseCommit is not null && ChangedBuildFile(repo, baseCommit) is { } changed)
+        {
+            return (null, $"this change edits what is compiled in {changed}");
+        }
+
+        string[] wave = [.. Paths(repo, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ProjectFiles])
+            .Select(path => Path.GetFullPath(Path.Combine(repo, path))).Where(File.Exists)];
+        if (wave.Length == 0)
+        {
+            return (null, "there is no project to ask whether it is");
+        }
+
+        var compiled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(wave, StringComparer.OrdinalIgnoreCase);
+        while (wave.Length > 0)
+        {
+            var evaluated = wave.AsParallel().Select(project => (Project: project, Items: Evaluate(project))).ToList();
+            if (evaluated.FirstOrDefault(result => result.Items is null) is { Project: not null } failed)
+            {
+                return (null, $"{Path.GetRelativePath(repo, failed.Project).Replace('\\', '/')} could not be evaluated");
+            }
+
+            compiled.UnionWith(evaluated.SelectMany(result => result.Items!.Value.Compiled));
+            wave = [.. evaluated.SelectMany(result => result.Items!.Value.References).Where(seen.Add)];
+        }
+
+        return (compiled, "");
+    }
+
+    // Null when any evaluation of the project fails.
+    private static (List<string> Compiled, List<string> References)? Evaluate(string project)
+    {
+        // A project with several target frameworks has no items until one of them is chosen.
+        var frameworks = EvaluateOnce(project, Configurations[0], null)?.Frameworks;
+        if (frameworks is null)
+        {
+            return null;
+        }
+
+        var compiled = new List<string>();
+        var references = new List<string>();
+        foreach (var framework in frameworks.Length == 0 ? new string?[] { null } : frameworks)
+        {
+            foreach (var configuration in Configurations)
+            {
+                if (EvaluateOnce(project, configuration, framework) is not { } items)
+                {
+                    return null;
+                }
+
+                compiled.AddRange(items.Compiled);
+                references.AddRange(items.References);
+            }
+        }
+
+        return (compiled, references);
+    }
+
+    private static (string[] Frameworks, List<string> Compiled, List<string> References)? EvaluateOnce(string project, string configuration, string? framework)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo("dotnet")
+        {
+            WorkingDirectory = Path.GetDirectoryName(project)!,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        string[] args = ["msbuild", project, "-nologo", "-getProperty:TargetFrameworks", "-getItem:Compile", "-getItem:ProjectReference", $"-p:Configuration={configuration}",
+            .. framework is null ? Array.Empty<string>() : [$"-p:TargetFramework={framework}"]];
+        foreach (var arg in args)
+        {
+            start.ArgumentList.Add(arg);
+        }
+
+        start.Environment["DOTNET_NOLOGO"] = "1";
+        start.Environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(start)!;
+            process.ErrorDataReceived += (_, _) => { };
+            process.BeginErrorReadLine();
+            process.StandardInput.Close();
+            var reading = process.StandardOutput.ReadToEndAsync();
+            if (!process.WaitForExit(TimeSpan.FromMinutes(2)))
+            {
+                process.Kill(entireProcessTree: true);
+                return null;
+            }
+
+            if (process.ExitCode != 0)
+            {
+                return null;
+            }
+
+            using var result = System.Text.Json.JsonDocument.Parse(reading.GetAwaiter().GetResult());
+            var items = result.RootElement.GetProperty("Items");
+            List<string> FullPaths(string kind) => [.. items.GetProperty(kind).EnumerateArray().Select(item => Path.GetFullPath(item.GetProperty("FullPath").GetString()!))];
+            var frameworks = result.RootElement.GetProperty("Properties").GetProperty("TargetFrameworks").GetString() ?? "";
+            return (frameworks.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), FullPaths("Compile"), FullPaths("ProjectReference"));
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or IOException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    // The first build file whose change since the recorded commit touches what evaluation cannot show.
+    private static string? ChangedBuildFile(string repo, string baseCommit)
+    {
+        foreach (var path in Paths(repo, ["diff", "--no-renames", "--name-only", "-z", baseCommit, "--", .. BuildFiles]))
+        {
+            var (exitCode, diff) = Git.Run(repo, "diff", "--no-renames", "-U0", baseCommit, "--", path);
+            if (exitCode != 0 || diff.Split('\n').Any(line => line.Length > 0 && line[0] is '+' or '-' && DecidesWhatIsCompiled().IsMatch(line)))
+            {
+                return path;
+            }
+        }
+
+        return Paths(repo, ["ls-files", "--others", "--exclude-standard", "-z", "--", .. BuildFiles])
+            .FirstOrDefault(path => CurrentVersion(repo, path) is not { } text || DecidesWhatIsCompiled().IsMatch(text));
+    }
+
     private static SyntaxNode? Parse(string? code) => code is null ? null : CSharpSyntaxTree.ParseText(code).GetRoot();
 
     private static string? BaseVersion(string repo, string baseCommit, string path)
@@ -263,6 +415,9 @@ public static partial class SourceChecks
 
     [GeneratedRegex(@"<[A-Z0-9-]+>")]
     private static partial Regex ScrubPlaceholder();
+
+    [GeneratedRegex(@"Compile|<Target[\s>]|<Import|<UsingTask|Condition", RegexOptions.IgnoreCase)]
+    private static partial Regex DecidesWhatIsCompiled();
 
     [GeneratedRegex(@"^(?:stdout: |stderr: |result: |file: [^:]+: )")]
     private static partial Regex ConsolePrefix();
