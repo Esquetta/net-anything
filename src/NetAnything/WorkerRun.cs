@@ -162,9 +162,10 @@ public static partial class AppRun
         Response Failed(string error) => new(step.Id, 0, new Dictionary<string, string>(), [], null, Error: error, Trigger: true);
 
         var run = step.Run!;
-        var start = new ProcessStartInfo(run.Command)
+        var workingDirectory = Path.GetFullPath(Path.Combine(repoDirectory, run.WorkingDirectory ?? "."));
+        var start = new ProcessStartInfo(FromWorkingDirectory(run.Command, workingDirectory))
         {
-            WorkingDirectory = Path.GetFullPath(Path.Combine(repoDirectory, run.WorkingDirectory ?? ".")),
+            WorkingDirectory = workingDirectory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             RedirectStandardInput = true,

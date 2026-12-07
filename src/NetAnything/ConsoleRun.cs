@@ -163,9 +163,10 @@ public static partial class AppRun
         Response Failed(string error) => new(step.Id, 0, new Dictionary<string, string>(), [], null, Error: error, Stderr: "");
 
         var command = config.Start;
-        var start = new ProcessStartInfo(command!.Command)
+        var workingDirectory = Path.GetFullPath(Path.Combine(repoDirectory, command!.WorkingDirectory ?? "."));
+        var start = new ProcessStartInfo(FromWorkingDirectory(command.Command, workingDirectory))
         {
-            WorkingDirectory = Path.GetFullPath(Path.Combine(repoDirectory, command.WorkingDirectory ?? ".")),
+            WorkingDirectory = workingDirectory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             RedirectStandardInput = true,
@@ -563,7 +564,8 @@ public static partial class AppRun
             action();
         }
 
-        // Every file in the folders; one that cannot be read (still open, or gone) is named instead of stopping the rest.
+        // Every file in the folders; one that cannot be read (opened by a program that shares it with nobody, or gone)
+        // is named instead of stopping the rest. A file a program holds open for writing, such as its log, is read as it is.
         private (Dictionary<string, byte[]> Files, List<string> Unreadable) Read()
         {
             var files = new Dictionary<string, byte[]>();
