@@ -573,7 +573,10 @@ public static partial class AppRun
                 var path = Path.GetRelativePath(_repo, entry.Path).Replace('\\', '/');
                 try
                 {
-                    files[path] = File.ReadAllBytes(entry.Path);
+                    using var file = new FileStream(entry.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var content = new MemoryStream();
+                    file.CopyTo(content);
+                    files[path] = content.ToArray();
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {

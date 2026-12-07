@@ -65,6 +65,22 @@ public class WorkerTests
         Assert.Equal("", repo.GitOutput("status", "--porcelain"));
     }
 
+    [Fact]
+    public async Task A_file_the_worker_keeps_open_for_writing_is_still_read()
+    {
+        using var repo = WorkerRepo();
+        repo.Write(".netanything/config.json", repo.Read(".netanything/config.json").Replace("\"FIXTURE_UPSTREAM\":", "\"FIXTURE_JOURNAL\": \"1\", \"FIXTURE_UPSTREAM\":"));
+        repo.Commit("a worker that keeps a journal open");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.True(exitCode == 0, output);
+        var recording = repo.Read(".netanything/recording.json");
+        Assert.Contains("file: outbox/journal.log: journal mug", recording);
+        Assert.DoesNotContain("could not be read", recording);
+        Assert.False(Directory.Exists(Path.Combine(repo.Path, "outbox")));
+    }
+
     [Theory]
     [InlineData("worker-db", "drop-mug", "+database: shop.Items + Id=1, Name=mug, Price=2")]
     [InlineData("worker-file", "drop-mug", "+file: outbox/mug.done: handled mug")]
