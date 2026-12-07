@@ -304,7 +304,10 @@ public static partial class SourceChecks
         var hiddenImport = imported.Where(file => file.StartsWith(root, StringComparison.OrdinalIgnoreCase))
             .Select(file => Path.GetRelativePath(repo, file).Replace('\\', '/'))
             .FirstOrDefault(path => !IsBuildOutput(repo, path) && Git.Run(repo, "check-ignore", "-q", "--", path).ExitCode != 1);
-        return hiddenImport is null ? (compiled, "") : (null, $"a project imports {hiddenImport}, which git ignores too");
+        // A build of a solution imports these by itself, and no project's evaluation shows them.
+        hiddenImport ??= Paths(repo, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ":(icase)Directory.Solution.props", ":(icase)Directory.Solution.targets", ":(icase)*.sln.targets"])
+            .FirstOrDefault(path => !IsBuildOutput(repo, path));
+        return hiddenImport is null ? (compiled, "") : (null, $"a build imports {hiddenImport}, which git ignores too");
     }
 
     private sealed record Evaluation(string[] Frameworks, List<string> Compiled, List<string> References, List<string> Imports);
@@ -318,7 +321,8 @@ public static partial class SourceChecks
             return null;
         }
 
-        var all = new Evaluation(first.Frameworks, [], [], []);
+        // What the project imports before a target framework is chosen counts too.
+        var all = new Evaluation(first.Frameworks, [], [], [.. first.Imports]);
         foreach (var framework in first.Frameworks.Length == 0 ? new string?[] { null } : first.Frameworks)
         {
             foreach (var configuration in Configurations)
@@ -353,10 +357,18 @@ public static partial class SourceChecks
             var items = result.RootElement.GetProperty("Items");
             List<string> FullPaths(string kind) => [.. items.GetProperty(kind).EnumerateArray().Select(item => Path.GetFullPath(item.GetProperty("FullPath").GetString()!))];
             var frameworks = result.RootElement.GetProperty("Properties").GetProperty("TargetFrameworks").GetString() ?? "";
-            // The project written out with everything it imports; each imported file is named on a line of its own.
-            List<string> imports = [.. preprocessed.Split('\n').Select(line => line.Trim())
-                .Where(line => line.Length > 0 && line[0] != '<' && line.IndexOfAny(Path.GetInvalidPathChars()) < 0 && Path.IsPathFullyQualified(line) && File.Exists(line))
-                .Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase)];
+            // The project written out with everything it imports; each file is named on a line of its own, above a
+            // rule of "=". A name that is no file there (MSBuild writes "--" in a path as "__") leaves an import
+            // unknown, and so the whole evaluation.
+            var lines = preprocessed.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
+            List<string> named = [.. lines.Zip(lines.Skip(1)).Where(pair => pair.Second.StartsWith("=====", StringComparison.Ordinal)
+                && pair.First.IndexOfAny(Path.GetInvalidPathChars()) < 0 && Path.IsPathFullyQualified(pair.First)).Select(pair => pair.First)];
+            if (named.Count == 0 || !named.All(File.Exists))
+            {
+                return null;
+            }
+
+            List<string> imports = [.. named.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase)];
             return new Evaluation(frameworks.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), FullPaths("Compile"), FullPaths("ProjectReference"), imports);
         }
         catch (Exception error) when (error is System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or IOException or ArgumentException)
@@ -415,7 +427,8 @@ public static partial class SourceChecks
     {
         foreach (var path in Paths(repo, ["diff", "--no-renames", "--name-only", "-z", baseCommit, "--", .. BuildFiles]))
         {
-            var (exitCode, diff) = Git.Run(repo, "diff", "--no-renames", "--no-color", "-U0", baseCommit, "--", path);
+            // Git's own comparison: a diff program or text conversion set in the repository's config could print anything.
+            var (exitCode, diff) = Git.Run(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "-U0", baseCommit, "--", path);
             // The file's own header comes before the first "@@"; after it, a line with + or - in front is a changed line.
             var changed = diff.Split('\n').SkipWhile(line => !line.StartsWith("@@", StringComparison.Ordinal))
                 .Where(line => line.Length > 0 && line[0] is '+' or '-').Select(line => line[1..]).ToList();

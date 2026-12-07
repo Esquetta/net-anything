@@ -184,7 +184,25 @@ public class SourceCheckTests
 
         Assert.Equal(1, exitCode);
         Assert.Contains("hidden/Secret.cs is hidden from git", output);
-        Assert.Contains("a project imports hidden/Extra.targets", output);
+        Assert.Contains("a build imports hidden/Extra.targets", output);
+    }
+
+    [Theory]
+    // A file whose name MSBuild writes differently when it lists what a project imports.
+    [InlineData("hidden/Extra--more.targets", """<Import Project="../../hidden/*.targets" />""", "src/App/App.csproj could not be evaluated")]
+    // A file a build of a solution imports by itself; no project names it.
+    [InlineData("Directory.Solution.targets", "", "a build imports Directory.Solution.targets")]
+    public async Task Ignored_source_is_refused_when_an_ignored_import_cannot_be_seen_from_a_project(string file, string import, string reason)
+    {
+        using var repo = RepoWithIgnoredSources(Project(import));
+        repo.Write(".git/info/exclude", "Directory.Solution.targets\n");
+        repo.Write(file, "<Project />");
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("hidden/Secret.cs is hidden from git", output);
+        Assert.Contains(reason, output);
     }
 
     [Fact]
@@ -196,7 +214,7 @@ public class SourceCheckTests
 
         Assert.Equal(1, exitCode);
         Assert.Contains("hidden/Secret.cs is hidden from git", output);
-        Assert.Contains("a project imports hidden/Hidden.csproj", output);
+        Assert.Contains("a build imports hidden/Hidden.csproj", output);
     }
 
     [Fact]
