@@ -334,6 +334,7 @@ List the HTTP services the app depends on and point the app at the tool's stand-
 
 - The app's address for the service must come from configuration; `{standIn:name}` is replaced by the stand-in's address.
 - A call that was not recorded gets an error from the stand-in and fails the step.
+- Every `record` asks the real services again. When their answers differ each time (a language model), two recordings of the same code differ too. `net-anything record --keep-answers` makes the recording again from the answers already in `.netanything/outgoing.json` and asks nobody: for a recording you repeat after changing a scrub rule, the config or a step that calls no service. It is refused when there is no earlier recording or when `outgoing.json` was edited since, and it fails when the app makes a call the file has no answer for; then record without the option. As in a gate, a call whose body changed gets the next stored answer for its address.
 - The answers are stored in `.netanything/outgoing.json` as received, because they have to be replayed. `Authorization` and `Set-Cookie` headers are never stored, and the app's `Authorization` header is written only as present or absent. Everything else is: record against a sandbox or test account and read the file before you commit it.
 - HTTP only.
 

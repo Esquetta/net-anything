@@ -3,7 +3,8 @@ namespace NetAnything;
 public static partial class Commands
 {
     /// <summary>Runs the unchanged app twice, explains the noise between the runs, and writes a locked recording.</summary>
-    public static async Task<int> RecordAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment)
+    /// <param name="keepAnswers">Serve the stand-ins from the answers of the earlier recording instead of asking the real services again.</param>
+    public static async Task<int> RecordAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment, bool keepAnswers = false)
     {
         Behaviour.RepoPath.Value = workspace.RepoDirectory;
         var baseCommit = RecordingLock.BaseCommitForRecording(workspace);
@@ -15,7 +16,9 @@ public static partial class Commands
         // The real services are asked once. The baseline is then measured against their stored answers,
         // so that a service whose answers vary cannot make the baseline look unstable.
         var usesStandIns = workspace.Config.StandIns is { Length: > 0 };
-        var answers = usesStandIns ? (await AppRun.ReplayAsync(workspace, appEnvironment, storedAnswers: null)).Captured : [];
+        IReadOnlyList<Exchange> answers = keepAnswers ? KeptAnswers(workspace, usesStandIns)
+            : usesStandIns ? (await AppRun.ReplayAsync(workspace, appEnvironment, storedAnswers: null)).Captured
+            : [];
         var first = (await AppRun.ReplayAsync(workspace, appEnvironment, answers)).Responses;
         var second = (await AppRun.ReplayAsync(workspace, appEnvironment, answers)).Responses;
 
@@ -35,9 +38,13 @@ public static partial class Commands
         var unanswered = first.Concat(second).SelectMany(response => (response.Outgoing ?? []).Where(call => call.EndsWith(StandIns.NoAnswer, StringComparison.Ordinal)).Select(call => $"  {response.StepId}: {call}")).Distinct().ToList();
         if (unanswered.Count > 0)
         {
-            output.WriteLine("FAIL: these calls got no recorded answer when the app was run again, so there is no baseline:");
+            output.WriteLine(keepAnswers
+                ? $"FAIL: these calls have no answer in {Workspace.FolderName}/outgoing.json, so there is no baseline. The real services were not asked:"
+                : "FAIL: these calls got no recorded answer when the app was run again, so there is no baseline:");
             unanswered.ForEach(output.WriteLine);
-            output.WriteLine("The address or body of such a call changes on every run. Make it stable for the recording.");
+            output.WriteLine(keepAnswers
+                ? "The app's calls are not the ones the answers were stored for. Run 'net-anything record' without --keep-answers to ask the real services again."
+                : "The address or body of such a call changes on every run. Make it stable for the recording.");
             return 1;
         }
 
@@ -65,7 +72,8 @@ public static partial class Commands
 
         workspace.Write("scrub.json", rules);
         workspace.Write("recording.json", new Recording([.. views], Recording.CurrentFormat));
-        if (usesStandIns)
+        // Kept answers are the file as it is; writing them again could only change its bytes.
+        if (usesStandIns && !keepAnswers)
         {
             workspace.Write("outgoing.json", answers);
         }
@@ -117,7 +125,9 @@ public static partial class Commands
 
         if (usesStandIns)
         {
-            output.WriteLine($"  note: {Workspace.FolderName}/outgoing.json holds {answers.Count} answers of the real services as they were received, and recording.json holds the addresses and bodies of the app's calls. Read both before you commit them, and record against test accounts.");
+            output.WriteLine(keepAnswers
+                ? $"  note: the {answers.Count} answers in {Workspace.FolderName}/outgoing.json were kept from the earlier recording; the real services were not asked. recording.json holds the addresses and bodies of the app's calls: read it before you commit it."
+                : $"  note: {Workspace.FolderName}/outgoing.json holds {answers.Count} answers of the real services as they were received, and recording.json holds the addresses and bodies of the app's calls. Read both before you commit them, and record against test accounts.");
             foreach (var outage in answers.Where(answer => answer.Status >= 500))
             {
                 output.WriteLine($"  note: {outage.StandIn} answered {outage.Method} {outage.Path} with {outage.Status}; that error is now what every gate replays.");
@@ -131,6 +141,31 @@ public static partial class Commands
 
         output.WriteLine($"Commit {Workspace.FolderName}/ by itself, on the base branch, before changing the app.");
         return 0;
+    }
+
+    /// <summary>
+    /// The answers of the earlier recording, for a recording that is made again without asking the real services
+    /// (an answer that differs every time, such as a model's, would otherwise make every recording another one).
+    /// Only as the lock holds them: an edited file would put answers no service gave into the baseline.
+    /// </summary>
+    private static Exchange[] KeptAnswers(Workspace workspace, bool usesStandIns)
+    {
+        if (!usesStandIns)
+        {
+            throw new ToolException($"--keep-answers is for an app with standIns in {Workspace.FolderName}/config.json; this one has none.");
+        }
+
+        if (!workspace.Exists("outgoing.json") || !workspace.Exists("lock.json"))
+        {
+            throw new ToolException($"--keep-answers reuses the answers of an earlier recording, and there is none ({Workspace.FolderName}/outgoing.json and lock.json). Run 'net-anything record' without it first.");
+        }
+
+        if (workspace.Lock.Files?.GetValueOrDefault("outgoing.json") != workspace.HashLockedFiles()["outgoing.json"])
+        {
+            throw new ToolException($"{Workspace.FolderName}/outgoing.json was changed after it was recorded. --keep-answers reuses the answers as the real services gave them: restore the file, or record without --keep-answers.");
+        }
+
+        return workspace.Outgoing;
     }
 
     /// <summary>Passes only when every recorded step still gets the same answer.</summary>
