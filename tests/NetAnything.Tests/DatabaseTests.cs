@@ -78,6 +78,19 @@ public class DatabaseTests
     }
 
     [Fact]
+    public void A_clock_column_rule_that_is_already_there_is_not_proposed_again()
+    {
+        var now = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", System.Globalization.CultureInfo.InvariantCulture);
+        Response[] run = [Step("order", $"shop.Orders + Id=1, PlacedAt={now}, Total=34")];
+
+        var first = Behaviour.ProposeRules(run, run, []).Rules.ToArray();
+        var again = Behaviour.ProposeRules(run, run, first).Rules;
+
+        Assert.Contains(first, rule => rule.Why.Contains("shop.Orders.PlacedAt"));
+        Assert.Empty(again);
+    }
+
+    [Fact]
     public void A_stored_password_hash_is_scrubbed_even_when_both_runs_stored_the_same_one()
     {
         Response[] run = [Step(Response.StartStep, "identity.AspNetUsers + Id=1, PasswordHash=AQAAAAIAAYagAAAAEJx0k3vQ1mXl0pS9hY2c7w==")];
