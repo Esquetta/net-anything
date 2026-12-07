@@ -33,15 +33,10 @@ public static partial class Probe
     public static async Task<int> RunAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment, int max, string? folder)
     {
         RequireRelativeStart(workspace);
-        Git.Run(workspace.RepoDirectory, "worktree", "prune");
         var copy = Path.Combine(Path.GetTempPath(), "net-anything-probe-" + Guid.NewGuid().ToString("N")[..8]);
-        if (Git.Run(workspace.RepoDirectory, "worktree", "add", "--detach", "--quiet", copy, "HEAD").ExitCode != 0)
-        {
-            throw new ToolException("probe could not create a copy of the code with git worktree.");
-        }
-
         try
         {
+            CopyLastCommit(workspace.RepoDirectory, copy);
             if (Git.Run(workspace.RepoDirectory, "status", "--porcelain", "--untracked-files=all").Output.Length > 0)
             {
                 output.WriteLine("note: probe works on the last commit; uncommitted changes are not part of it.");
@@ -133,19 +128,54 @@ public static partial class Probe
         }
         finally
         {
-            if (Git.Run(workspace.RepoDirectory, "worktree", "remove", "--force", copy).ExitCode != 0)
+            try
             {
-                try
+                if (Directory.Exists(copy))
                 {
+                    // Git marks some of its files read-only, which stops a delete on Windows. Links are not followed.
+                    foreach (var file in Directory.EnumerateFiles(copy, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
+                    {
+                        File.SetAttributes(file, FileAttributes.Normal);
+                    }
+
                     Directory.Delete(copy, recursive: true);
                 }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    output.WriteLine($"note: the copy at {copy} could not be removed; delete it by hand.");
-                }
-
-                Git.Run(workspace.RepoDirectory, "worktree", "prune");
             }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                output.WriteLine($"note: the copy at {copy} could not be removed; delete it by hand.");
+            }
+        }
+    }
+
+    // Settings of the repository itself that decide what a checkout writes: the copy has to get the files the recording was made from.
+    private static readonly string[] CheckoutSettings = ["core.autocrlf", "core.eol", "core.symlinks", "core.filemode", "core.longpaths"];
+
+    /// <summary>
+    /// A clone of the last commit that borrows the repository's objects instead of copying them. A clone, not a git
+    /// worktree: there .git is a file, and an app that looks for the folder would not find its repository. The
+    /// repository itself is only read.
+    /// </summary>
+    private static void CopyLastCommit(string repo, string copy)
+    {
+        var (found, commit) = Git.Run(repo, "rev-parse", "--verify", "HEAD^{commit}");
+        if (found != 0 || Git.Run(repo, "clone", "--shared", "--no-checkout", "--quiet", repo, copy).ExitCode != 0)
+        {
+            throw new ToolException("probe could not create a copy of the code with git clone.");
+        }
+
+        foreach (var setting in CheckoutSettings)
+        {
+            var (isSet, value) = Git.Run(repo, "config", "--local", "--get", setting);
+            if (isSet == 0)
+            {
+                Git.Run(copy, "config", setting, value);
+            }
+        }
+
+        if (Git.Run(copy, "checkout", "--detach", "--quiet", commit).ExitCode != 0)
+        {
+            throw new ToolException("probe could not create a copy of the code with git clone.");
         }
     }
 
