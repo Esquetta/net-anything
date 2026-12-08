@@ -25,6 +25,8 @@ public static class Cli
                     return FixtureApp.ResetDatabase(args);
                 case "record" when args.Length == 1:
                     return await Commands.RecordAsync(workspace, output, appEnvironment);
+                case "record" when args is [_, "--keep-answers"]:
+                    return await Commands.RecordAsync(workspace, output, appEnvironment, keepAnswers: true);
                 case "gate" when GateOptions(args) is var (gateBase, allowUnported):
                     return await Commands.GateAsync(workspace, output, appEnvironment, gateBase, allowUnported);
                 case "probe" when ProbeOptions(args) is var (max, folder):
@@ -55,7 +57,7 @@ public static class Cli
 
                     return 0;
                 default:
-                    output.WriteLine("Usage: net-anything setup | init [--project <path>] | doctor [--base <branch>] | record | gate [--base <branch>] [--allow-unported] | probe [--max <n>] [--in <folder>] | coverage [--in <folder>] | calls | selftest | mcp");
+                    output.WriteLine("Usage: net-anything setup | init [--project <path>] | doctor [--base <branch>] | record [--keep-answers] | gate [--base <branch>] [--allow-unported] | probe [--max <n>] [--in <folder>] | coverage [--in <folder>] | calls | selftest | mcp");
                     return 2;
             }
         }

@@ -164,4 +164,106 @@ public class OutgoingTests
 
         Assert.Single(diffs);
     }
+
+    [Fact]
+    public async Task Record_with_kept_answers_repeats_the_recording_without_asking_the_real_service()
+    {
+        using var repo = new TargetRepo(withUpstream: true);
+        await repo.RecordAndCommit();
+        var answers = File.ReadAllBytes(Path.Combine(repo.Path, ".netanything", "outgoing.json"));
+        var recording = repo.Read(".netanything/recording.json");
+        repo.StopUpstream();
+
+        var (exitCode, output) = await repo.Run("", "record", "--keep-answers");
+        // Only the lock differs: it names the commit this recording was made from.
+        var changed = repo.GitOutput("status", "--porcelain");
+        repo.Commit("record again");
+        var (gateExit, gateOutput) = await repo.Run("", "gate");
+
+        Assert.True(exitCode == 0, output);
+        Assert.Contains("were kept from the earlier recording; the real services were not asked", output);
+        Assert.Equal(1, repo.UpstreamCalls("/rate"));
+        Assert.Equal(1, repo.UpstreamCalls("/notify"));
+        Assert.Equal(answers, File.ReadAllBytes(Path.Combine(repo.Path, ".netanything", "outgoing.json")));
+        // The service answers differently every time it is asked; with its answers kept, the recording is the same one.
+        Assert.Equal(recording, repo.Read(".netanything/recording.json"));
+        Assert.Equal("M .netanything/lock.json", changed.Trim());
+        Assert.True(gateExit == 0, gateOutput);
+    }
+
+    [Fact]
+    public async Task Record_with_kept_answers_fails_on_a_call_that_has_no_stored_answer_and_does_not_ask_for_one()
+    {
+        using var repo = new TargetRepo(withUpstream: true);
+        await repo.RecordAndCommit();
+        var recording = repo.Read(".netanything/recording.json");
+
+        // The app now asks for another rate than the one the answer was stored for.
+        var (exitCode, output) = await repo.Run("outgoing-extra", "record", "--keep-answers");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("have no answer in .netanything/outgoing.json", output);
+        Assert.Contains("/rate?currency=USD", output);
+        Assert.Contains("without --keep-answers", output);
+        Assert.Equal(1, repo.UpstreamCalls("/rate"));
+        Assert.Equal(recording, repo.Read(".netanything/recording.json"));
+        Assert.Equal("", repo.GitOutput("status", "--porcelain"));
+    }
+
+    [Fact]
+    public async Task Record_with_kept_answers_needs_an_earlier_recording()
+    {
+        using var repo = new TargetRepo(withUpstream: true);
+
+        var (exitCode, output) = await repo.Run("", "record", "--keep-answers");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("--keep-answers reuses the answers of an earlier recording, and there is none", output);
+        Assert.Equal(0, repo.UpstreamCalls("/rate"));
+        Assert.False(File.Exists(Path.Combine(repo.Path, ".netanything", "recording.json")));
+    }
+
+    [Fact]
+    public async Task Record_with_kept_answers_refuses_answers_edited_after_they_were_recorded()
+    {
+        using var repo = new TargetRepo(withUpstream: true);
+        await repo.RecordAndCommit();
+        var recording = repo.Read(".netanything/recording.json");
+        repo.Write(".netanything/outgoing.json", repo.Read(".netanything/outgoing.json").Replace("rate 1", "rate 2"));
+
+        var (exitCode, output) = await repo.Run("", "record", "--keep-answers");
+
+        // An answer no service gave must not become the baseline through the back door.
+        Assert.Equal(1, exitCode);
+        Assert.Contains("outgoing.json was changed after it was recorded", output);
+        Assert.Equal(recording, repo.Read(".netanything/recording.json"));
+    }
+
+    [Fact]
+    public async Task Record_with_kept_answers_is_refused_when_the_lock_does_not_say_what_the_answers_were()
+    {
+        using var repo = new TargetRepo(withUpstream: true);
+        await repo.RecordAndCommit();
+        // As a lock of an older version: no entry for the answers.
+        var lockFile = System.Text.Json.Nodes.JsonNode.Parse(repo.Read(".netanything/lock.json"))!;
+        lockFile["files"]!.AsObject().Remove("outgoing.json");
+        repo.Write(".netanything/lock.json", lockFile.ToJsonString());
+
+        var (exitCode, output) = await repo.Run("", "record", "--keep-answers");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("lock.json was written by an older version", output);
+        Assert.Equal(1, repo.UpstreamCalls("/rate"));
+    }
+
+    [Fact]
+    public async Task Record_with_kept_answers_is_refused_for_an_app_without_stand_ins()
+    {
+        using var repo = new TargetRepo();
+
+        var (exitCode, output) = await repo.Run("", "record", "--keep-answers");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("--keep-answers is for an app with standIns", output);
+    }
 }

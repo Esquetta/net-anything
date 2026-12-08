@@ -35,8 +35,10 @@ public static class McpServer
             RunAsync(directory, ["doctor", .. Base(baseBranch)]);
 
         [McpServerTool(Name = "record"), Description("Records how the ORIGINAL app behaves: starts it, replays .netanything/requests.json and stores the scrubbed answers. Only for code that has not been changed yet; the gate refuses a recording made on changed code. Needs a clean working tree.")]
-        public static Task<CallToolResult> Record([Description(DirectoryHelp)] string? directory = null) =>
-            RunAsync(directory, ["record"]);
+        public static Task<CallToolResult> Record(
+            [Description(DirectoryHelp)] string? directory = null,
+            [Description("Only for an app with stand-ins that was recorded before: answer its calls from the answers already in .netanything/outgoing.json instead of asking the real services again. A call without a stored answer fails the recording.")] bool keepAnswers = false) =>
+            RunAsync(directory, ["record", .. keepAnswers ? new[] { "--keep-answers" } : []]);
 
         [McpServerTool(Name = "gate"), Description("Starts the changed app, replays the recorded requests and compares every answer with the recording. The work is done only when this passes. On failure the text lists each differing step with '-' lines from the recording and '+' lines from now: fix the app, never the recording.")]
         public static Task<CallToolResult> Gate(
