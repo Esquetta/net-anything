@@ -168,7 +168,10 @@ public static partial class Behaviour
                     || (candidate.AlsoWhen is not null && (candidate.AlsoWhen(candidate.Rule, pair.First) || candidate.AlsoWhen(candidate.Rule, pair.Second))))
                 .Select(pair => pair.First.StepId)
                 .ToArray();
-            if (candidate.InEveryStepOnceSeen && steps.Length > 0)
+            // A rule an earlier recording left in scrub.json already hides the difference it was proposed for, so
+            // that rule counts as having seen it: a step added since is covered too.
+            var seenBefore = rules.Any(other => !other.Incomparable && other.Pattern == candidate.Rule.Pattern && other.Replace == candidate.Rule.Replace && candidate.Rule.In.All(other.In.Contains));
+            if (candidate.InEveryStepOnceSeen && (steps.Length > 0 || seenBefore))
             {
                 // Two runs that differ in one step show what the form is: a measurement. In another step both runs
                 // can print the same small number by chance ("(3 ms)" twice), and a later run then prints another.
@@ -305,7 +308,7 @@ public static partial class Behaviour
     public const string TempPathToken = "{tempPath}";
 
     /// <summary>
-    /// Stands for the folder of the repository the tool works in, written with either kind of slash, or with doubled
+    /// Stands for the folder of the repository the tool works in, written with either kind of slash, or with any number of
     /// backslashes as in JSON, so that a committed rule names no folder and scrubs whichever checkout records or gates.
     /// </summary>
     public const string RepoPathToken = "{repoPath}";

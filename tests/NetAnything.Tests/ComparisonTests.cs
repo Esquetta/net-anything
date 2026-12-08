@@ -439,6 +439,26 @@ public class ComparisonTests
     }
 
     [Fact]
+    public void A_step_added_after_a_recording_gets_the_measurement_rules_that_recording_left()
+    {
+        static Response[] Run(int took) =>
+        [
+            Html("slow", 200, $"Completed ({took} ms) {{\"durationMilliseconds\":{took}}}"),
+            Html("added", 200, "Completed (2 ms) {\"durationMilliseconds\":2}"),
+        ];
+        var earlier = Behaviour.ProposeRules([Run(659)[0]], [Run(457)[0]], []).Rules.ToArray();
+
+        // The rules in the file hide the difference in the old step, so nothing differs any more when it is recorded again.
+        var proposal = Behaviour.ProposeRules(Run(659), Run(457), earlier);
+
+        Assert.Equal(2, earlier.Length);
+        Assert.Equal(earlier.Select(rule => rule.Pattern), proposal.Rules.Select(rule => rule.Pattern));
+        Assert.All(proposal.Rules, rule => Assert.Equal(["added"], rule.Steps!));
+        // Recording once more adds nothing.
+        Assert.Empty(Behaviour.ProposeRules(Run(659), Run(457), [.. earlier, .. proposal.Rules]).Rules);
+    }
+
+    [Fact]
     public void A_duration_in_parentheses_is_not_hidden_when_both_runs_agree()
     {
         // Nothing says it was measured: it may be a setting, and a changed setting must fail the gate.
