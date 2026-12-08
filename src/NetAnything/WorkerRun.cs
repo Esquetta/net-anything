@@ -182,7 +182,7 @@ public static partial class AppRun
                 start.ArgumentList.Add(expandStandIns(Fill(arg, captured)));
             }
 
-            foreach (var (name, value) in (run.Environment ?? []).Select(pair => (pair.Key, expandStandIns(Fill(pair.Value, captured))))
+            foreach (var (name, value) in (run.Environment ?? []).Select(pair => (pair.Key, expandStandIns(Fill(ExpandRepo(pair.Value, repoDirectory), captured))))
                 .Concat((appEnvironment ?? new Dictionary<string, string>()).Select(pair => (pair.Key, pair.Value))))
             {
                 start.Environment[name] = value;

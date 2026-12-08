@@ -240,6 +240,14 @@ public static partial class AppRun
             ? Path.GetFullPath(Path.Combine(workingDirectory, command))
             : command;
 
+    /// <summary>
+    /// Replaces <c>{repo}</c> in an environment value by the folder of the repository, so that a config can point the
+    /// app at a folder inside whichever checkout it is run from (a profile folder, a data folder). Done to the value as
+    /// the config has it, before a captured value is filled in: what a program printed is never read as a token.
+    /// </summary>
+    private static string ExpandRepo(string value, string repoDirectory) =>
+        value.Replace("{repo}", Path.TrimEndingDirectorySeparator(Path.GetFullPath(repoDirectory)), StringComparison.Ordinal);
+
     private static Process Start(StartConfig command, Config config, string repoDirectory, IReadOnlyDictionary<string, string>? appEnvironment, Func<string, string> expandStandIns, AppOutput? printed = null, Action<string>? onLine = null)
     {
         string Expand(string value) => expandStandIns(value.Replace("{baseUrl}", config.BaseUrl ?? ""));
@@ -260,7 +268,8 @@ public static partial class AppRun
             start.ArgumentList.Add(Expand(arg));
         }
 
-        foreach (var (name, value) in (command.Environment ?? []).Concat(appEnvironment ?? new Dictionary<string, string>()))
+        // {repo} is for what the config says; what the caller passes in is taken as it is.
+        foreach (var (name, value) in (command.Environment ?? []).Select(pair => KeyValuePair.Create(pair.Key, ExpandRepo(pair.Value, repoDirectory))).Concat(appEnvironment ?? new Dictionary<string, string>()))
         {
             start.Environment[name] = Expand(value);
         }

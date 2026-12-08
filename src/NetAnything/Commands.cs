@@ -5,6 +5,7 @@ public static partial class Commands
     /// <summary>Runs the unchanged app twice, explains the noise between the runs, and writes a locked recording.</summary>
     public static async Task<int> RecordAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment)
     {
+        Behaviour.RepoPath.Value = workspace.RepoDirectory;
         var baseCommit = RecordingLock.BaseCommitForRecording(workspace);
         if (Refused(output, SourceChecks.HiddenSources(workspace.RepoDirectory)))
         {
@@ -71,7 +72,8 @@ public static partial class Commands
 
         workspace.Write("lock.json", new Lock(baseCommit, workspace.HashLockedFiles()));
 
-        output.WriteLine($"Recorded {first.Count} steps; two runs of the unchanged app match.");
+        // Counted as the gate counts them: the starting data and what the app does while it stops are not steps.
+        output.WriteLine($"Recorded {first.Count(response => response.StepId is not (Response.StartStep or Response.EndStep))} steps; two runs of the unchanged app match.");
         foreach (var rule in proposal.Rules)
         {
             output.WriteLine($"  new scrub rule ({string.Join(", ", rule.In)}): {rule.Why}");
@@ -93,6 +95,19 @@ public static partial class Commands
         foreach (var response in first.Where(response => response.Status < 500 && Behaviour.IsEntirelyScrubbed(response, rules)))
         {
             output.WriteLine($"  not compared: body of {response.StepId} (the scrub rules leave nothing of it)");
+        }
+
+        // Two runs seconds apart cannot show a value that changes by the day or the hour. Nothing is hidden for it:
+        // only a human can tell a file's time or the day in a file name from a date that is data.
+        var lookalikes = Behaviour.ClockLookalikes(views);
+        foreach (var (value, steps) in lookalikes.Take(ClockWarningsShown))
+        {
+            output.WriteLine($"  warning: '{value}' in {string.Join(", ", steps)} is the same in both runs and close to the clock. If it follows the clock (a file's time, the day in a file name), the gate fails on another day: add a scrub rule with a reason to {Workspace.FolderName}/scrub.json and record again.");
+        }
+
+        if (lookalikes.Count > ClockWarningsShown)
+        {
+            output.WriteLine($"  warning: {lookalikes.Count - ClockWarningsShown} more values close to the clock are not listed; look for today's date in {Workspace.FolderName}/recording.json.");
         }
 
         if (first.Any(response => response.Database is not null) && first.Where(response => response.StepId != Response.StartStep).All(response => response.Database!.Count == 0))
@@ -121,6 +136,7 @@ public static partial class Commands
     /// <summary>Passes only when every recorded step still gets the same answer.</summary>
     public static async Task<int> GateAsync(Workspace workspace, TextWriter output, IReadOnlyDictionary<string, string>? appEnvironment, string? baseBranch, bool allowUnported = false)
     {
+        Behaviour.RepoPath.Value = workspace.RepoDirectory;
         // Read first: a recording in an older form cannot be compared, whatever else is true of it.
         var recording = workspace.Recording;
         var compare = workspace.Config.Compare;
@@ -222,16 +238,42 @@ public static partial class Commands
         return true;
     }
 
-    private static void WriteDiffs(TextWriter output, IReadOnlyList<StepDiff> diffs)
+    private const int ClockWarningsShown = 5;
+    private const int LineLimit = 400;
+    private const int ShownAroundADifference = 100;
+
+    internal static void WriteDiffs(TextWriter output, IReadOnlyList<StepDiff> diffs)
     {
         foreach (var diff in diffs)
         {
             output.WriteLine($"=== {diff.StepId}");
             foreach (var line in diff.Lines)
             {
-                output.WriteLine(line.Length > 400 ? line[..400] + " ..." : line);
+                output.WriteLine(line.Length > LineLimit ? Cut(line, diff.Lines) : line);
             }
         }
+    }
+
+    // A long line is cut. Where that would hide the place it differs from the line it replaced or was replaced by (a
+    // '-' line and a '+' line that start the same), the surroundings of the first difference are shown as well.
+    private static string Cut(string line, string[] lines)
+    {
+        var cut = line[..LineLimit] + " ...";
+        var otherSide = line[0] switch { '-' => '+', '+' => '-', _ => '\0' };
+        // The counterpart is the line of the other side that starts most like this one.
+        var shared = lines.Where(other => other.Length > 0 && other[0] == otherSide && !other.AsSpan(1).SequenceEqual(line.AsSpan(1)))
+            .Select(other => 1 + other.AsSpan(1).CommonPrefixLength(line.AsSpan(1)))
+            .DefaultIfEmpty(0)
+            .Max();
+        if (shared < LineLimit - 20)
+        {
+            return cut;
+        }
+
+        var from = Math.Max(shared - ShownAroundADifference, LineLimit);
+        var to = Math.Min(shared + ShownAroundADifference, line.Length);
+        return line[..LineLimit] + (from > LineLimit ? " ... " : "") + line[from..to] + (to < line.Length ? " ..." : "")
+            + (shared < line.Length ? $" [first difference at character {shared + 1} of {line.Length}]" : $" [ends here after {line.Length} characters; the other line goes on]");
     }
 
     private static void WriteIncomparable(TextWriter output, IReadOnlyList<ScrubRule> rules, CompareOptions? compare)

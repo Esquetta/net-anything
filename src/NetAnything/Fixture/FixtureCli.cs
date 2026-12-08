@@ -116,6 +116,30 @@ public static class FixtureCli
                 Console.WriteLine($"configured timeout {TimeSpan.FromMinutes(30)}");
                 return 0;
 
+            case ["log"]:
+                // What an app with a logger leaves behind: a line that starts with the time, a duration in parentheses
+                // and a duration under a JSON key.
+                Directory.CreateDirectory("out");
+                var took = Random.Shared.Next(1000, 1000000);
+                File.WriteAllLines(Path.Combine("out", "app.log"),
+                [
+                    $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss.fff zzz} [INF] Started",
+                    $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [INF] {(variant == "cli-log" ? "Finished" : "Completed")} ({took} ms)",
+                    $$"""{"event":"done","durationMilliseconds":{{took}},"timeoutMilliseconds":{{(variant == "cli-log-timeout" ? 500 : 30000)}}}""",
+                ]);
+                return 0;
+
+            case ["daily"]:
+                // Values that follow the clock too slowly for two runs to differ: the day in a file name and in a line.
+                Directory.CreateDirectory("out");
+                File.WriteAllText(Path.Combine("out", $"report-{DateTime.Today:yyyyMMdd}.txt"), "3 orders\n");
+                Console.WriteLine($"Report of {DateTime.Today:yyyy-MM-dd}, since 2019-03-14");
+                return 0;
+
+            case ["env", var name]:
+                Console.WriteLine(Environment.GetEnvironmentVariable(name));
+                return 0;
+
             case ["crash-after-output"]:
                 Console.Error.WriteLine(variant == "cli-warning" ? "warning: disk almost full" : "warning: cache is cold");
                 throw new InvalidOperationException($"crashed at {DateTime.Now:O}");

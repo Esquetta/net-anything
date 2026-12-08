@@ -80,6 +80,8 @@ public class DesktopTests
 
         Assert.True(exitCode == 0, output);
         Assert.Contains("12/12 steps match", output);
+        // (start) and (end) are not steps, for record as for the gate.
+        Assert.Contains("Recorded 12 steps", recordOutput);
         Assert.Contains("listitem \\\"Mug x1\\\"", recording);
         Assert.Contains("listitem \\\"Lamp x3\\\"", recording);
         Assert.Contains("checkbox #GiftCheck \\\"Gift wrap\\\" [checked]", recording);

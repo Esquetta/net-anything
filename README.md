@@ -11,7 +11,7 @@ Status: early (0.1.3). It covers the HTTP responses of an app, the runs of a con
 ## How it works
 
 1. Describe how to start the app and which requests to send, in `.netanything/`.
-2. `net-anything record` on the original code. It starts the app twice, replays the requests, and explains the differences between the two runs (tokens, GUIDs, clocks, and the machine's name and time zone, which two runs on one machine cannot show) with scrub rules that each carry a reason. If two runs of the unchanged app still differ, nothing is recorded.
+2. `net-anything record` on the original code. It starts the app twice, replays the requests, and explains the differences between the two runs (tokens, GUIDs, clocks, and the machine's name and time zone, which two runs on one machine cannot show) with scrub rules that each carry a reason. If two runs of the unchanged app still differ, nothing is recorded. A date that both runs agree on and that is today's, or a time with its date within a day of now (a file written today, the day in a file name), is not hidden; `record` prints a warning that names it.
 3. Commit `.netanything/` by itself, on the base branch.
 4. Upgrade the app on a branch. That branch must not touch `.netanything/`.
 5. `net-anything gate`. Exit code 0 only if every recorded step still gets the same status, headers, cookies and body. Otherwise you get the differing lines per step.
@@ -23,6 +23,8 @@ Status: early (0.1.3). It covers the HTTP responses of an app, the runs of a con
 +status: 404
 FAIL
 ```
+
+A line longer than 400 characters is cut. When it first differs from the recorded line beyond the cut or in its last 20 characters, the surroundings of the first difference are printed after it, with the position.
 
 ## What the gate refuses
 
@@ -143,7 +145,7 @@ For a program you run from the command line, each step is one run of it:
 
 - Steps run in order, each a fresh process with the step's `args` after the start command's. They share the file system and the database, as requests share a cookie jar.
 - Compared per step: the exit code, standard output and standard error line by line, what changed in the folders in `files` (text files line by line, others by hash, deletions), and databases and calls to other services as for an HTTP app. An unhandled exception is compared by its type; its message, stack trace and the runtime's exit code are not.
-- The folders in `files` are put back as they were after every run, so two runs start from the same files and your working tree stays clean. A file a program still holds open for writing, such as its log, is read as it is; one it shares with nobody is recorded as `could not be read`.
+- The folders in `files` are put back as they were when all steps have run, not between steps: a later step finds what an earlier one wrote. `record` goes through the steps two or three times and `gate` once; each time starts from the same files, and your working tree stays clean. A file a program still holds open for writing, such as its log, is read as it is; one it shares with nobody is recorded as `could not be read`.
 - A `command` that is a relative path (`src/Cli/bin/Release/net8.0/Cli.exe`; on Windows with either kind of slash) is found from the start's `workingDirectory`, which is the repository by default. A bare name such as `dotnet` is found on the `PATH`. This holds for `build`, `start`, `resetDatabase` and a worker step's `run`, in every kind.
 - `build` runs once before the steps and its output is not recorded; `readyTimeoutSeconds` is how long it may take. Use it with `dotnet run --no-build`: `dotnet run` alone prints build warnings into the program's output.
 - Links (symbolic links, junctions) in those folders are never followed, and a link the program makes is removed as a link. If the tool is interrupted, it puts the folders back before it exits.
@@ -255,7 +257,7 @@ A port from .NET Framework to .NET is a different project with a different start
 "startAfter": { "command": "dotnet", "args": ["run", "--project", "src/Web", "--no-launch-profile", "--", "--urls", "{baseUrl}"] }
 ```
 
-`record` uses `start`; `gate` and `probe` use `startAfter`. A start command that does not build (IIS Express serves what is already compiled) means you build the original yourself before recording.
+`record` uses `start`; `gate` and `probe` use `startAfter`. So with `startAfter` (or a library's `assemblyAfter`) the unchanged code cannot be gated against itself: a `gate` starts the app with `startAfter`, never the code that was recorded. The two runs `record` compares are the only check of the baseline. A start command that does not build (IIS Express serves what is already compiled) means you build the original yourself before recording.
 
 Two web stacks write the same behaviour differently, so a port fails every step unless you say which differences are not behaviour. Two are always evened out: the order and letter case of cookie attributes, and the body of a redirect (its status and target are compared). The rest is off until you switch it on, before recording:
 
@@ -335,7 +337,31 @@ List the HTTP services the app depends on and point the app at the tool's stand-
 - The answers are stored in `.netanything/outgoing.json` as received, because they have to be replayed. `Authorization` and `Set-Cookie` headers are never stored, and the app's `Authorization` header is written only as present or absent. Everything else is: record against a sandbox or test account and read the file before you commit it.
 - HTTP only.
 
-`gate` checks that the recording was committed on the base branch (`origin/HEAD`, else `main`, else `master`); pass another with `--base <branch>`. Its first output line names the branch and commit it used, so a reviewer can see what the gate was anchored to.
+`gate` checks that the recording was committed on the base branch (`origin/HEAD`, else `main`, else `master`); pass another with `--base <branch>`. Its first output line names the branch and commit it used, so a reviewer can see what the gate was anchored to. The commit in "Recording from commit" is the code the recording was made from: `HEAD` when `record` ran, which is the commit before the one that holds the recording.
+
+### An app that writes to the user's profile
+
+An app that keeps settings, logs or a database under the user's profile (`%APPDATA%`, `%LOCALAPPDATA%`) writes to your real profile during `record` and `gate`, and what it finds there differs from machine to machine. No option isolates it. Point it at a folder in the repository instead:
+
+```json
+"start": { "command": "dotnet", "args": ["run", "--project", "src/App", "--no-build"],
+           "environment": {
+             "USERPROFILE": "{repo}/.profile",
+             "APPDATA": "{repo}/.profile/AppData/Roaming",
+             "LOCALAPPDATA": "{repo}/.profile/AppData/Local" } }
+```
+
+- `{repo}` in an environment value is replaced by the folder of the checkout the tool runs in, so the value is also right in a clone elsewhere and in the copy `probe` makes. It works in the `environment` of `build`, `start`, `startAfter`, `resetDatabase`, a console step and a worker step's `run`.
+- The folders must be there before the app starts: commit them with a placeholder file in each (`.profile/AppData/Roaming/.gitkeep`, `.profile/AppData/Local/.gitkeep`). For a folder that is missing, `Environment.GetFolderPath` returns an empty string on .NET 9 and the path on .NET 10, so the app writes somewhere else after the upgrade and the gate fails on that.
+- Set all three variables. With `APPDATA` alone .NET still reports the real folder. `Environment.SpecialFolder.UserProfile`, Documents, Desktop, the registry and the Windows credential store are not redirected. Measured on Windows with .NET 9.0.23 and 10.0.15; the variables other systems use (`HOME`, `XDG_CONFIG_HOME`) were not tried.
+- For a console program, a worker, a library or a desktop app, add `"files": [".profile/"]`: what the app writes there is then compared and put back. An HTTP app has no `files` (the config is refused with it): what it writes into the folder stays there after a run, so empty it yourself between runs.
+- A path the app prints now holds the checkout's folder, which is another one on another machine. A scrub rule with `{repoPath}` in its pattern replaces it wherever the tool runs. Add it to `.netanything/scrub.json` before recording:
+
+```json
+[ { "why": "The app prints where its profile is.", "in": ["body"], "pattern": "{repoPath}", "replace": "<REPO>" } ]
+```
+
+`{repoPath}` matches the folder written with either kind of slash, or with doubled backslashes as in JSON. It does not match a longer name that starts the same (`shop-old` next to `shop`). No rule is proposed for it; you write it. An app whose output depends on the length of that path (a field cut at a fixed width) still differs in another folder.
 
 ## What do my steps reach?
 
@@ -372,6 +398,7 @@ Each `MISSED` line is behaviour nobody is checking. Add a request that reaches i
 - Your working tree is not touched; the changes are made in a temporary clone of the last commit (`git clone --shared`, so `.git` is a folder there as in your checkout), which is removed afterwards. Files git does not track are not in it.
 - `--max <n>` sets how many changes are tried (default 20; each one starts the app once). `--in <folder>` limits them to one project. The same code always gets the same changes.
 - It only informs: the exit code is 0 and no gate is affected.
+- When the unchanged copy does not pass the gate, `probe` prints the differences as `gate` does and stops: it can only tell caught from missed when the starting point passes. The copy is in another folder and holds tracked files only, so an app whose output depends on either differs there.
 - The copy runs against the same test database and port as `gate`, so do not run them at the same time.
 
 ## On a pull request

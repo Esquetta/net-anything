@@ -256,6 +256,87 @@ public class ConsoleTests
     }
 
     [Fact]
+    public async Task A_log_file_with_times_and_durations_is_recorded_at_the_first_try()
+    {
+        using var repo = ConsoleRepo(requests: """[ { "id": "log", "args": ["log"] } ]""");
+
+        var (recordExit, recordOutput) = await repo.Run("", "record");
+        Assert.True(recordExit == 0, recordOutput);
+        repo.Commit("record behaviour");
+        var (changedExit, changedOutput) = await repo.Run("cli-log", "gate");
+        var (timeoutExit, timeoutOutput) = await repo.Run("cli-log-timeout", "gate");
+
+        var recording = repo.Read(".netanything/recording.json");
+        Assert.Matches(@"file: out/app\.log: <DATETIME-SPACE> \S+ \[INF\] Started", recording);
+        Assert.Contains("file: out/app.log: <DATETIME-SPACE> [INF] Completed (<ELAPSED>)", recording);
+        Assert.Contains("\\\"durationMilliseconds\\\":<ELAPSED>,\\\"timeoutMilliseconds\\\":30000", recording);
+        Assert.DoesNotContain("warning:", recordOutput);
+        // What stands next to the scrubbed values is still compared.
+        Assert.Equal(1, changedExit);
+        Assert.Contains("+file: out/app.log: <DATETIME-SPACE> [INF] Finished (<ELAPSED>)", changedOutput);
+        Assert.Equal(1, timeoutExit);
+        Assert.Contains("\"timeoutMilliseconds\":500", timeoutOutput);
+    }
+
+    [Fact]
+    public async Task Record_warns_about_a_value_close_to_the_clock_that_both_runs_agree_on()
+    {
+        using var repo = ConsoleRepo(requests: """[ { "id": "greet", "args": ["greet", "Mug"] }, { "id": "daily", "args": ["daily"] } ]""");
+        var today = DateTime.Today.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        // The day in a line and in a file name: recorded as they are, and named, because a gate tomorrow would differ.
+        Assert.True(exitCode == 0, output);
+        Assert.Contains($"stdout: Report of {today}, since 2019-03-14", repo.Read(".netanything/recording.json"));
+        Assert.Contains($"warning: '{today}' in daily is the same in both runs and close to the clock", output);
+        Assert.Contains($"warning: '{today.Replace("-", "")}' in daily is", output);
+        Assert.DoesNotContain("2019-03-14'", output);
+        Assert.DoesNotContain("new scrub rule", output);
+    }
+
+    [Fact]
+    public async Task The_repository_folder_is_given_to_the_program_and_scrubbed_by_a_token()
+    {
+        var toolDll = typeof(Cli).Assembly.Location.Replace("\\", "/");
+        using var repo = ConsoleRepo($$"""
+            {
+              "kind": "console",
+              "start": { "command": "dotnet", "args": ["{{toolDll}}", "fixture-cli"], "environment": { "SHOP_PROFILE": "{repo}/profile" } }
+            }
+            """, """[ { "id": "profile", "args": ["env", "SHOP_PROFILE"] }, { "id": "data", "args": ["env", "SHOP_DATA"], "environment": { "SHOP_DATA": "{repo}/data" } }, { "id": "name", "args": ["greet", "{repo}"], "capture": { "name": "Hello, (.+)!" } }, { "id": "printed", "args": ["env", "SHOP_NAME"], "environment": { "SHOP_NAME": "{{name}}" } } ]""");
+        repo.Write(".netanything/scrub.json", $$"""[ { "why": "The program prints where its profile is.", "in": ["body"], "pattern": "{{Behaviour.RepoPathToken}}", "replace": "<REPO>" } ]""");
+        repo.Commit("a rule for the repository's folder");
+        await repo.RecordAndCommit();
+        // Another checkout of the same commits, in a folder of another name and length.
+        var clone = Directory.CreateTempSubdirectory("net-anything-test-another-checkout-").FullName;
+        try
+        {
+            repo.Git("clone", "-q", ".", clone);
+            var output = new StringWriter();
+
+            var exitCode = await Cli.RunAsync(["gate"], output, clone);
+
+            var recording = repo.Read(".netanything/recording.json");
+            Assert.Contains("stdout: <REPO>/profile", recording);
+            Assert.Contains("stdout: <REPO>/data", recording);
+            // The token is for what the config says. The same text printed by a program and captured is only text.
+            Assert.Contains("\"stdout: {repo}\"", recording);
+            Assert.True(exitCode == 0, output.ToString());
+            Assert.Contains("4/4 steps match", output.ToString());
+        }
+        finally
+        {
+            foreach (var file in Directory.EnumerateFiles(clone, "*", SearchOption.AllDirectories))
+            {
+                File.SetAttributes(file, FileAttributes.Normal);
+            }
+
+            Directory.Delete(clone, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Input_the_program_never_reads_does_not_hang_the_run()
     {
         var input = new string('x', 500_000);

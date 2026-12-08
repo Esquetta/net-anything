@@ -362,4 +362,190 @@ public class ComparisonTests
         var rules = proposal.Rules.ToArray();
         Assert.Single(Diff(Run("a", "b")[0], Html("form", 200, Run("c", "d")[0].Body!.Replace("34.00", "35.00"), [.. Run("c", "d")[0].SetCookies]), rules));
     }
+
+    [Theory]
+    // What a logger writes: the time with a space, with the machine's offset or none, and a duration in parentheses.
+    [InlineData("2026-12-07 12:55:11.170 +03:00 [INF] Started", "2026-12-07 12:55:14.902 +03:00 [INF] Started", "<DATETIME-SPACE> <LOCAL-OFFSET> [INF] Started")]
+    [InlineData("2026-12-07 12:55:11.170 [INF] Started", "2026-12-07 12:55:14.902 [INF] Started", "<DATETIME-SPACE> [INF] Started")]
+    [InlineData("2026-12-07 12:55:11,170 INFO Started", "2026-12-07 12:55:14,902 INFO Started", "<DATETIME-SPACE> INFO Started")]
+    [InlineData("2026-12-07 12:55:11,170 +03:00 INFO Started", "2026-12-07 12:55:14,902 +03:00 INFO Started", "<DATETIME-SPACE> <LOCAL-OFFSET> INFO Started")]
+    [InlineData("Completed (659 ms)", "Completed (457 ms)", "Completed (<ELAPSED>)")]
+    [InlineData("{\"durationMilliseconds\":28,\"items\":3}", "{\"durationMilliseconds\":31,\"items\":3}", "{\"durationMilliseconds\":<ELAPSED>,\"items\":3}")]
+    // A JSON number may have an exponent or a sign; nothing of it may be left to differ.
+    [InlineData("{\"elapsedMilliseconds\":1e-5}", "{\"elapsedMilliseconds\":2.5E-6}", "{\"elapsedMilliseconds\":<ELAPSED>}")]
+    [InlineData("{\"driftMilliseconds\":-3}", "{\"driftMilliseconds\":12}", "{\"driftMilliseconds\":<ELAPSED>}")]
+    public void What_a_logger_writes_is_explained_by_proposed_rules(string first, string second, string recorded)
+    {
+        static Response Page(string line) => Html("log", 200, line);
+        try
+        {
+            Behaviour.LocalOffsetOverride.Value = TimeSpan.FromHours(3);
+            var proposal = Behaviour.ProposeRules([Page(first)], [Page(second)], []);
+
+            Assert.Empty(proposal.UnexplainedSteps);
+            Assert.Contains(recorded, Behaviour.View(Page(first), [.. proposal.Rules]).Lines);
+        }
+        finally
+        {
+            Behaviour.LocalOffsetOverride.Value = null;
+        }
+    }
+
+    [Fact]
+    public void A_rule_for_what_a_logger_writes_keeps_what_is_next_to_it_compared()
+    {
+        static Response Page(string time, int took, string level = "INF", int timeout = 30000) =>
+            Html("log", 200, $"{time} [{level}] Completed ({took} ms) {{\"durationMilliseconds\":{took},\"timeoutMilliseconds\":{timeout}}}");
+        var recorded = Page("2026-12-07 12:55:11.170", 28);
+        var rules = Behaviour.ProposeRules([recorded], [Page("2026-12-07 12:55:14.902", 31)], []).Rules.ToArray();
+
+        Assert.Empty(Diff(recorded, Page("2026-12-09 08:00:00.001", 7), rules));
+        Assert.Single(Diff(recorded, Page("2026-12-09 08:00:00.001", 7, level: "WRN"), rules));
+        // A setting under a key of the same kind is not a measurement: only the key that differed is scrubbed.
+        Assert.Single(Diff(recorded, Page("2026-12-09 08:00:00.001", 7, timeout: 500), rules));
+        Assert.Single(Diff(recorded, Html("log", 200, recorded.Body!.Replace("2026-12-07 12:55:11.170", "2026-12-07T12:55:11.170")), rules));
+    }
+
+    [Fact]
+    public void A_time_that_changes_from_a_space_to_T_differs_also_where_both_forms_are_scrubbed()
+    {
+        static Response Page(string placed, string logged) => Html("order", 200, $"Placed {placed}\n{logged} [INF] Stored");
+        var recorded = Page("2026-12-07T12:55:11Z", "2026-12-07 12:55:11.170");
+        var rules = Behaviour.ProposeRules([recorded], [Page("2026-12-07T12:55:14Z", "2026-12-07 12:55:14.902")], []).Rules.ToArray();
+
+        Assert.Equal(["<DATETIME>", "<DATETIME-SPACE>"], rules.Select(rule => rule.Replace));
+        Assert.Empty(Diff(recorded, Page("2026-12-09T08:00:00Z", "2026-12-09 08:00:00.001"), rules));
+        // Each form has a placeholder of its own, so a line that moves from one to the other is still seen.
+        Assert.Single(Diff(recorded, Page("2026-12-09T08:00:00Z", "2026-12-09T08:00:00.001"), rules));
+    }
+
+    [Fact]
+    public void A_duration_in_parentheses_is_not_hidden_when_both_runs_agree()
+    {
+        // Nothing says it was measured: it may be a setting, and a changed setting must fail the gate.
+        Response[] run = [Html("start", 200, "polling every (5000 ms)")];
+
+        Assert.Empty(Behaviour.ProposeRules(run, run, []).Rules);
+    }
+
+    [Fact]
+    public void A_folder_whose_name_starts_like_the_repository_is_not_the_repository()
+    {
+        var rule = new ScrubRule("The app prints where it runs.", ["body"], Behaviour.RepoPathToken, "<REPO>");
+        var repo = Path.Combine(Path.GetTempPath(), "work", "shop");
+        try
+        {
+            Behaviour.RepoPath.Value = repo;
+            var view = Behaviour.View(Html("where", 200, $"old copy in {repo}-old, backup in {repo}.bak, data in {repo}/data. Run from {repo}."), [rule]);
+
+            Assert.Contains($"old copy in {repo}-old, backup in {repo}.bak, data in <REPO>/data. Run from <REPO>.", view.Lines);
+        }
+        finally
+        {
+            Behaviour.RepoPath.Value = null;
+        }
+    }
+
+    [Fact]
+    public void A_time_written_with_a_space_is_not_hidden_when_both_runs_agree()
+    {
+        // What a program prints for a file's time has the same form. Hiding it is a human's decision; record warns.
+        var now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        Response[] run = [Html("info", 200, $"Last accessed: {now}")];
+
+        Assert.Empty(Behaviour.ProposeRules(run, run, []).Rules);
+    }
+
+    [Fact]
+    public void Values_close_to_the_clock_that_both_runs_agree_on_are_found_for_a_warning()
+    {
+        var now = DateTime.Now;
+        string At(DateTime time, string format) => time.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
+        StepView[] views =
+        [
+            new("info", [$"stdout: Last accessed: {At(now, "yyyy-MM-dd HH:mm:ss")}", "stdout: Created: 2019-03-14 09:00:00", $"stdout: Opened {At(now, "d.M.yyyy HH:mm")}"]),
+            new("report", [$"file: logs/pipeline-{At(now, "yyyyMMdd")}.log: 3 orders", "file: logs/pipeline-20190314.log: old", "stdout: order 12345678 of 2031-12-05, <DATETIME> +03:00"]),
+            new("again", [$"stdout: see pipeline-{At(now, "yyyyMMdd")}.log"]),
+        ];
+
+        var found = Behaviour.ClockLookalikes(views);
+
+        Assert.Equal(
+            [(At(now, "yyyy-MM-dd HH:mm:ss"), "info"), (At(now, "d.M.yyyy HH:mm"), "info"), (At(now, "yyyyMMdd"), "report, again")],
+            found.Select(value => (value.Value, string.Join(", ", value.Steps))));
+    }
+
+    [Fact]
+    public void The_repository_path_is_scrubbed_by_a_rule_that_does_not_name_the_folder()
+    {
+        var rule = new ScrubRule("The app prints where it runs.", ["body"], Behaviour.RepoPathToken, "<REPO>");
+        var recordedIn = Path.Combine(Path.GetTempPath(), "checkout-one", "shop");
+        var gatedIn = Path.Combine(Path.GetTempPath(), "ci", "another-longer-folder");
+        static Response Page(string repo) => Html("where", 200,
+            $"data in {Path.Combine(repo, "data", "items.db")}, as a URI {repo.Replace('\\', '/')}/data, in JSON {{\"root\":\"{repo.Replace("\\", "\\\\")}\"}}");
+        try
+        {
+            Behaviour.RepoPath.Value = recordedIn;
+            var recorded = Behaviour.View(Page(recordedIn), [rule]);
+            Behaviour.RepoPath.Value = gatedIn;
+            var gated = Behaviour.View(Page(gatedIn), [rule]);
+            var elsewhere = Behaviour.View(Page(recordedIn), [rule]);
+            Behaviour.RepoPath.Value = null;
+            var noRepository = Behaviour.View(Page(recordedIn), [rule]);
+
+            Assert.Contains($"data in <REPO>{Path.DirectorySeparatorChar}data{Path.DirectorySeparatorChar}items.db, as a URI <REPO>/data, in JSON {{\"root\":\"<REPO>\"}}", recorded.Lines);
+            Assert.Equal(recorded.Lines, gated.Lines);
+            // Only the folder of the checkout that is compared is scrubbed; another path is still text.
+            Assert.NotEqual(recorded.Lines, elsewhere.Lines);
+            Assert.NotEqual(recorded.Lines, noRepository.Lines);
+        }
+        finally
+        {
+            Behaviour.RepoPath.Value = null;
+        }
+    }
+
+    [Fact]
+    public void A_difference_beyond_the_cut_of_a_long_line_is_shown_with_its_surroundings()
+    {
+        static string Line(string tail) => "{\"padding\":\"" + new string('x', 700) + "\",\"tail\":\"" + tail + "\",\"more\":\"" + new string('y', 300) + "\"}";
+        var output = new StringWriter();
+
+        Commands.WriteDiffs(output, Diff(Html("soap", 200, Line("A") + "\nshort"), Html("soap", 200, Line("B") + "\nshort")));
+
+        var lines = output.ToString().ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, lines.Length);
+        Assert.Contains("\"tail\":\"A\"", lines[1]);
+        Assert.Contains("\"tail\":\"B\"", lines[2]);
+        Assert.EndsWith("[first difference at character 724 of 1036]", lines[1]);
+        // Still cut: the head and the surroundings, not the whole line.
+        Assert.True(lines[1].Length < 700, lines[1]);
+    }
+
+    [Fact]
+    public void A_long_line_that_only_grew_is_said_to_end_where_the_other_goes_on()
+    {
+        var recorded = "-" + new string('x', 900);
+        var output = new StringWriter();
+
+        Commands.WriteDiffs(output, [new StepDiff("step", [recorded, "+" + new string('x', 900) + " and more"])]);
+
+        var lines = output.ToString().ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.EndsWith("[ends here after 901 characters; the other line goes on]", lines[1]);
+        Assert.EndsWith("x and more [first difference at character 902 of 910]", lines[2]);
+    }
+
+    [Fact]
+    public void A_long_line_without_a_counterpart_or_with_a_difference_in_its_head_is_cut_as_before()
+    {
+        var added = "+" + new string('z', 900);
+        var changedEarly = new StepDiff("step", ["-A" + new string('x', 900), "+B" + new string('x', 900)]);
+        var output = new StringWriter();
+
+        Commands.WriteDiffs(output, [new StepDiff("new", [added]), changedEarly]);
+
+        Assert.Equal(
+            ["=== new", added[..400] + " ...", "=== step", ("-A" + new string('x', 900))[..400] + " ...", ("+B" + new string('x', 900))[..400] + " ..."],
+            output.ToString().ReplaceLineEndings("\n").Split('\n', StringSplitOptions.RemoveEmptyEntries));
+    }
 }
