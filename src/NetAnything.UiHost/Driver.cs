@@ -290,13 +290,13 @@ internal sealed class Driver : IDisposable
             var handle = Read(() => window.Properties.NativeWindowHandle.ValueOrDefault);
             if (handle != IntPtr.Zero)
             {
-                ToFront(handle, pressAlt: true);
+                var had = ToFront(handle, pressAlt: true);
                 // Keys and mouse clicks go to whatever is in front: never to the window being used instead of the app.
                 GetWindowThreadProcessId(GetForegroundWindow(), out var front);
                 GetWindowThreadProcessId(handle, out var app);
                 if (front != app)
                 {
-                    throw new UiException("the app could not be brought to the front for this action");
+                    throw new UiException($"the app could not be brought to the front for this action ({InFrontNow(had)})");
                 }
             }
             else
@@ -315,10 +315,50 @@ internal sealed class Driver : IDisposable
         }
     }
 
+    // What holds the front, for the message when the app could not take it: Windows does not let a window of a program
+    // that runs with more rights than this one (as administrator) be pushed back, nor the lock screen.
+    private static string InFrontNow(bool had)
+    {
+        var window = GetForegroundWindow();
+        if (window == IntPtr.Zero)
+        {
+            return "no window is in front: the screen may be locked";
+        }
+
+        var thread = GetWindowThreadProcessId(window, out var process);
+        if (thread == 0)
+        {
+            return "the window in front closed just then";
+        }
+
+        var name = "a program that has ended";
+        try
+        {
+            using var running = System.Diagnostics.Process.GetProcessById((int)process);
+            name = running.ProcessName;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+        }
+
+        var current = GetCurrentThreadId();
+        var attached = thread == current || AttachThreadInput(current, thread, true);
+        if (attached && thread != current)
+        {
+            AttachThreadInput(current, thread, false);
+        }
+
+        return attached
+            ? had ? $"a window of {name} took the front back at once" : $"a window of {name} kept the front"
+            : $"a window of {name} is in front and does not let go, as a program run as administrator does";
+    }
+
     // Giving the front back never presses Alt: the app is in front then, and Alt would open its menu for whatever is
     // typed next. Attached to the input of the window in front, setting the front needs no key.
-    private static void ToFront(IntPtr window, bool pressAlt)
+    // Says whether the window had the front at any moment, for the message when it does not have it afterwards.
+    private static bool ToFront(IntPtr window, bool pressAlt)
     {
+        var had = false;
         for (var attempt = 0; attempt < 5 && GetForegroundWindow() != window; attempt++)
         {
             var current = GetCurrentThreadId();
@@ -336,6 +376,7 @@ internal sealed class Driver : IDisposable
 
                 BringWindowToTop(window);
                 SetForegroundWindow(window);
+                had |= GetForegroundWindow() == window;
             }
             finally
             {
@@ -347,6 +388,8 @@ internal sealed class Driver : IDisposable
 
             Thread.Sleep(100);
         }
+
+        return had || GetForegroundWindow() == window;
     }
 
     private const byte AltKey = 0x12;
