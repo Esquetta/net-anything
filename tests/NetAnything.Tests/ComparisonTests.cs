@@ -420,6 +420,45 @@ public class ComparisonTests
     }
 
     [Fact]
+    public void A_measurement_seen_to_differ_in_one_step_is_scrubbed_in_every_step_that_shows_it()
+    {
+        // Two runs can print the same small number by chance; the next run prints another.
+        static Response[] Run(int took) =>
+        [
+            Html("slow", 200, $"Completed ({took} ms) {{\"durationMilliseconds\":{took},\"timeoutMilliseconds\":30000}}"),
+            Html("fast", 200, "Completed (3 ms) {\"durationMilliseconds\":3,\"timeoutMilliseconds\":30000}"),
+            Html("other", 200, "Mugs"),
+        ];
+        var rules = Behaviour.ProposeRules(Run(659), Run(457), []).Rules.ToArray();
+        var fast = Run(0)[1];
+
+        Assert.All(rules, rule => Assert.Equal(["slow", "fast"], rule.Steps!));
+        Assert.Empty(Diff(fast, Html("fast", 200, "Completed (4 ms) {\"durationMilliseconds\":4,\"timeoutMilliseconds\":30000}"), rules));
+        // What never differed anywhere is still compared, also in a step whose measurements are scrubbed.
+        Assert.Single(Diff(fast, Html("fast", 200, "Completed (3 ms) {\"durationMilliseconds\":3,\"timeoutMilliseconds\":500}"), rules));
+    }
+
+    [Fact]
+    public void A_step_added_after_a_recording_gets_the_measurement_rules_that_recording_left()
+    {
+        static Response[] Run(int took) =>
+        [
+            Html("slow", 200, $"Completed ({took} ms) {{\"durationMilliseconds\":{took}}}"),
+            Html("added", 200, "Completed (2 ms) {\"durationMilliseconds\":2}"),
+        ];
+        var earlier = Behaviour.ProposeRules([Run(659)[0]], [Run(457)[0]], []).Rules.ToArray();
+
+        // The rules in the file hide the difference in the old step, so nothing differs any more when it is recorded again.
+        var proposal = Behaviour.ProposeRules(Run(659), Run(457), earlier);
+
+        Assert.Equal(2, earlier.Length);
+        Assert.Equal(earlier.Select(rule => rule.Pattern), proposal.Rules.Select(rule => rule.Pattern));
+        Assert.All(proposal.Rules, rule => Assert.Equal(["added"], rule.Steps!));
+        // Recording once more adds nothing.
+        Assert.Empty(Behaviour.ProposeRules(Run(659), Run(457), [.. earlier, .. proposal.Rules]).Rules);
+    }
+
+    [Fact]
     public void A_duration_in_parentheses_is_not_hidden_when_both_runs_agree()
     {
         // Nothing says it was measured: it may be a setting, and a changed setting must fail the gate.
@@ -482,7 +521,7 @@ public class ComparisonTests
         var recordedIn = Path.Combine(Path.GetTempPath(), "checkout-one", "shop");
         var gatedIn = Path.Combine(Path.GetTempPath(), "ci", "another-longer-folder");
         static Response Page(string repo) => Html("where", 200,
-            $"data in {Path.Combine(repo, "data", "items.db")}, as a URI {repo.Replace('\\', '/')}/data, in JSON {{\"root\":\"{repo.Replace("\\", "\\\\")}\"}}");
+            $"data in {Path.Combine(repo, "data", "items.db")}, as a URI {repo.Replace('\\', '/')}/data, in JSON {{\"root\":\"{repo.Replace("\\", "\\\\")}\"}}, in JSON inside JSON {{\"plan\":\"{{\\\"root\\\":\\\"{repo.Replace("\\", "\\\\\\\\")}\\\"}}\"}}");
         try
         {
             Behaviour.RepoPath.Value = recordedIn;
@@ -493,7 +532,7 @@ public class ComparisonTests
             Behaviour.RepoPath.Value = null;
             var noRepository = Behaviour.View(Page(recordedIn), [rule]);
 
-            Assert.Contains($"data in <REPO>{Path.DirectorySeparatorChar}data{Path.DirectorySeparatorChar}items.db, as a URI <REPO>/data, in JSON {{\"root\":\"<REPO>\"}}", recorded.Lines);
+            Assert.Contains($"data in <REPO>{Path.DirectorySeparatorChar}data{Path.DirectorySeparatorChar}items.db, as a URI <REPO>/data, in JSON {{\"root\":\"<REPO>\"}}, in JSON inside JSON {{\"plan\":\"{{\\\"root\\\":\\\"<REPO>\\\"}}\"}}", recorded.Lines);
             Assert.Equal(recorded.Lines, gated.Lines);
             // Only the folder of the checkout that is compared is scrubbed; another path is still text.
             Assert.NotEqual(recorded.Lines, elsewhere.Lines);

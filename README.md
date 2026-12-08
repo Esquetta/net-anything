@@ -362,7 +362,7 @@ An app that keeps settings, logs or a database under the user's profile (`%APPDA
 [ { "why": "The app prints where its profile is.", "in": ["body"], "pattern": "{repoPath}", "replace": "<REPO>" } ]
 ```
 
-`{repoPath}` matches the folder written with either kind of slash, or with doubled backslashes as in JSON. It does not match a longer name that starts the same (`shop-old` next to `shop`). No rule is proposed for it; you write it. An app whose output depends on the length of that path (a field cut at a fixed width) still differs in another folder.
+`{repoPath}` matches the folder written with either kind of slash, or with doubled backslashes as in JSON (any number of them, as in JSON kept as a string inside JSON). It does not match a longer name that starts the same (`shop-old` next to `shop`). No rule is proposed for it; you write it. An app whose output depends on the length of that path (a field cut at a fixed width) still differs in another folder.
 
 ## What do my steps reach?
 

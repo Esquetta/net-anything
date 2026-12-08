@@ -168,6 +168,18 @@ public static partial class Behaviour
                     || (candidate.AlsoWhen is not null && (candidate.AlsoWhen(candidate.Rule, pair.First) || candidate.AlsoWhen(candidate.Rule, pair.Second))))
                 .Select(pair => pair.First.StepId)
                 .ToArray();
+            // A rule an earlier recording left in scrub.json already hides the difference it was proposed for, so
+            // that rule counts as having seen it: a step added since is covered too.
+            var seenBefore = rules.Any(other => !other.Incomparable && other.Pattern == candidate.Rule.Pattern && other.Replace == candidate.Rule.Replace && candidate.Rule.In.All(other.In.Contains));
+            if (candidate.InEveryStepOnceSeen && (steps.Length > 0 || seenBefore))
+            {
+                // Two runs that differ in one step show what the form is: a measurement. In another step both runs
+                // can print the same small number by chance ("(3 ms)" twice), and a later run then prints another.
+                steps = [.. first.Zip(second)
+                    .Where(pair => steps.Contains(pair.First.StepId) || Matches(candidate.Rule, pair.First) || Matches(candidate.Rule, pair.Second))
+                    .Select(pair => pair.First.StepId)];
+            }
+
             if (NotYetCovered(candidate.Rule with { Steps = steps }, rules) is { } rule)
             {
                 rules.Add(rule);
@@ -184,7 +196,7 @@ public static partial class Behaviour
     }
 
     // A number under a JSON key that ends in "Milliseconds" ("durationMilliseconds":28) is a measurement or a setting
-    // (a timeout). One candidate per key, proposed only where two runs differ, keeps the setting compared.
+    // (a timeout). One candidate per key, proposed only when two runs differ in some step, keeps the setting compared.
     private static IEnumerable<CatalogueRule> MillisecondKeyRules(IEnumerable<Response> responses) => responses
         .SelectMany(response => new[] { response.Body, response.Stderr }.OfType<string>().Concat(response.Files ?? []).Concat(response.Log ?? []))
         .SelectMany(text => MillisecondsKey().Matches(text))
@@ -192,7 +204,7 @@ public static partial class Behaviour
         // In the order they appear: each rule is judged with the noise to its left already explained.
         .Distinct(StringComparer.Ordinal)
         .Select(key => new CatalogueRule(new ScrubRule($"Number under the JSON key '{key}': differed between two runs.", ["body"],
-            $@"(""{Regex.Escape(key)}""\s*:\s*)-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", "${1}<ELAPSED>")));
+            $@"(""{Regex.Escape(key)}""\s*:\s*)-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", "${1}<ELAPSED>"), InEveryStepOnceSeen: true));
 
     [GeneratedRegex(@"""(\w*milliseconds)""\s*:\s*-?\d", RegexOptions.IgnoreCase)]
     private static partial Regex MillisecondsKey();
@@ -296,7 +308,7 @@ public static partial class Behaviour
     public const string TempPathToken = "{tempPath}";
 
     /// <summary>
-    /// Stands for the folder of the repository the tool works in, written with either kind of slash, or with doubled
+    /// Stands for the folder of the repository the tool works in, written with either kind of slash, or with any number of
     /// backslashes as in JSON, so that a committed rule names no folder and scrubs whichever checkout records or gates.
     /// </summary>
     public const string RepoPathToken = "{repoPath}";
@@ -313,7 +325,8 @@ public static partial class Behaviour
         }
 
         // Not the start of a longer name: "shop-old" next to "shop" is another folder. A drive root ends in its separator.
-        var path = string.Join(@"(?:\\{1,2}|/)", parts.Select(Regex.Escape)) + (parts[^1].Length > 0 ? @"(?![\w-]|\.\w)" : "");
+        // Any number of backslashes between the parts: two in JSON, four in JSON that is a string inside JSON.
+        var path = string.Join(@"(?:\\+|/)", parts.Select(Regex.Escape)) + (parts[^1].Length > 0 ? @"(?![\w-]|\.\w)" : "");
         // Windows does not tell letter case apart in a path, and programs print it in either.
         return OperatingSystem.IsWindows() ? $"(?i:{path})" : path;
     }
@@ -460,7 +473,8 @@ public static partial class Behaviour
     private static partial Regex DateOrTime();
 
     /// <param name="AlsoWhen">Proposes the rule even though the two runs agree, for noise they cannot show.</param>
-    private sealed record CatalogueRule(ScrubRule Rule, Func<ScrubRule, Response, bool>? AlsoWhen = null);
+    /// <param name="InEveryStepOnceSeen">A rule proposed because two runs differ in some step is proposed for every step that shows the form.</param>
+    private sealed record CatalogueRule(ScrubRule Rule, Func<ScrubRule, Response, bool>? AlsoWhen = null, bool InEveryStepOnceSeen = false);
 
     // Clock rules replace the digits only: the time zone suffix and the 12/24-hour form stay comparable.
     private static readonly CatalogueRule[] Catalogue =
@@ -513,9 +527,9 @@ public static partial class Behaviour
         // not the machine's own stays compared, and so does one after a time that is data.
         new(new ScrubRule("UTC offset of the machine's time zone after a local time: another machine can be in another time zone.", ["body", "outgoing"],
             @"(<DATETIME(?:-12H|-24H|-SPACE)?>)( ?)" + LocalOffsetToken, "${1}${2}<LOCAL-OFFSET>"), ShowsLocalOffset),
-        // Without a word that says it was measured it may be a setting ("polling every (5000 ms)"), so only where two runs differ.
+        // Without a word that says it was measured it may be a setting ("polling every (5000 ms)"), so only when two runs differ in some step.
         // Last: whether a rule removes a difference is seen from the ends of a line, and by now the other noise is gone.
         new(new ScrubRule("Duration in milliseconds in parentheses (\"(57 ms)\"): differed between two runs.", ["body"],
-            @"(?i)\(\d+(?:[.,]\d+)?\s?(?:ms|milliseconds?)\)", "(<ELAPSED>)")),
+            @"(?i)\(\d+(?:[.,]\d+)?\s?(?:ms|milliseconds?)\)", "(<ELAPSED>)"), InEveryStepOnceSeen: true),
     ];
 }
