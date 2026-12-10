@@ -129,7 +129,7 @@ internal sealed class Driver : IDisposable
     // The app's top-level windows, in a stable order: by title, then by the order the desktop gives. Windows itself
     // says which windows are the app's: asking UI Automation for the desktop's windows asks every window on it, and
     // one of another app that is slow to answer (a game, an app that hangs) then holds up every step. A window with
-    // an owner (a dialog) is left out, as UI Automation has it inside its owner's.
+    // an owner (a dialog) is left out when its owner is listed, as UI Automation has it inside its owner's.
     private List<AutomationElement> Windows()
     {
         Doing = "reading the process tree";
@@ -139,13 +139,17 @@ internal sealed class Driver : IDisposable
         EnumWindows((handle, _) =>
         {
             GetWindowThreadProcessId(handle, out var process);
-            if (IsWindowVisible(handle) && GetWindow(handle, Owner) == IntPtr.Zero && tree.Contains((int)process))
+            if (IsWindowVisible(handle) && tree.Contains((int)process))
             {
                 handles.Add(handle);
             }
 
             return true;
         }, IntPtr.Zero);
+        // UI Automation shows a window that has an owner (a dialog) inside its owner. A window whose owner is not one
+        // of these, such as a dialog owned by a hidden window, is read by itself.
+        var shown = handles.ToHashSet();
+        handles.RemoveAll(handle => GetWindow(handle, Owner) is var owner && owner != IntPtr.Zero && shown.Contains(owner));
         Doing = "reading the app's windows";
         List<AutomationElement> sorted = [.. handles
             .Select(handle => Read(() => _automation.FromHandle(handle)))
@@ -184,9 +188,10 @@ internal sealed class Driver : IDisposable
 
         var line = new StringBuilder(new string(' ', depth * 2)).Append(type.ToString().ToLowerInvariant());
         var id = Read(() => element.Properties.AutomationId.ValueOrDefault);
-        if (!string.IsNullOrEmpty(id) && !int.TryParse(id, out _))
+        if (!string.IsNullOrEmpty(id) && !(id.TrimStart('-') is { Length: > 0 } digits && digits.All(char.IsAsciiDigit)))
         {
-            // WinForms gives unnamed controls their window handle as an id; that changes on every run.
+            // WinForms gives unnamed controls their window handle as an id (negative when it is large), and the cells
+            // of a grid a number of their own that can be larger than an int; both change on every run.
             line.Append(" #").Append(id);
         }
 
@@ -428,6 +433,7 @@ internal sealed class Driver : IDisposable
 
     private const int Style = -16;
     private const int Multiline = 0x0004;
+    private const int Popup = unchecked((int)0x80000000);
     private const int ReadOnly = 0x0800;
     private const int NumbersOnly = 0x2000;
     private const uint GetLimitText = 0x00D5;
@@ -683,6 +689,33 @@ internal sealed class Driver : IDisposable
                 PostMessage(handle, ButtonClick, IntPtr.Zero, IntPtr.Zero);
             }
         }
+        else if (handle == IntPtr.Zero && Read(() => element.Properties.FrameworkId.ValueOrDefault) == "WinForm"
+            && Read(() => element.Patterns.Invoke.PatternOrDefault) is not null && Strip(element) is { } strip)
+        {
+            // An item of a WinForms menu or tool bar has no window of its own, and its invoke blocks the app like a
+            // button's. Its strip gets the click as posted mouse messages: no pointer moves, and the app handles them
+            // in its own time.
+            if (Read(() => element.Properties.IsEnabled.ValueOrDefault) == false)
+            {
+                throw new UiException("the item is disabled");
+            }
+
+            var point = PointIn(strip, Read(() => element.BoundingRectangle))
+                ?? throw new UiException("the item is not shown on its menu or tool bar (scrolled away or in its overflow)");
+            var where = new IntPtr((point.Y << 16) | (point.X & 0xFFFF));
+            PostMessage(strip, MouseMove, IntPtr.Zero, where);
+            PostMessage(strip, LeftButtonDown, new IntPtr(1), where);
+            PostMessage(strip, LeftButtonUp, IntPtr.Zero, where);
+            // A drop-down closes when the app loses the front, which it does right after a menu step: wait until the
+            // drop-down has taken the click and closed.
+            if ((GetWindowLong(strip, Style) & Popup) != 0)
+            {
+                for (var waited = 0; waited < 2000 && IsWindowVisible(strip); waited += 20)
+                {
+                    Thread.Sleep(20);
+                }
+            }
+        }
         else if (element.Patterns.Invoke.PatternOrDefault is { } invoke)
         {
             Detached(invoke.Invoke);
@@ -703,6 +736,42 @@ internal sealed class Driver : IDisposable
                 element.Click();
                 return true;
             });
+        }
+    }
+
+    // The window of the menu strip, drop-down or tool bar an item is drawn on; none for any other element.
+    private static IntPtr? Strip(AutomationElement element)
+    {
+        var parent = Read(() => element.Parent);
+        var type = parent is null ? default : Read(() => parent.Properties.ControlType.ValueOrDefault);
+        return type is ControlType.MenuBar or ControlType.Menu or ControlType.ToolBar
+            && Read(() => parent!.Properties.NativeWindowHandle.ValueOrDefault) is var handle && handle != IntPtr.Zero
+                ? handle
+                : null;
+    }
+
+    // The middle of an element as the strip's own client coordinates: UI Automation gives physical pixels, and the app
+    // reads a mouse message in its own DPI awareness. Null when the middle is not inside the strip.
+    private static Point? PointIn(IntPtr strip, System.Drawing.Rectangle box)
+    {
+        if (box.Width <= 0 || box.Height <= 0)
+        {
+            return null;
+        }
+
+        var point = new Point { X = box.Left + (box.Width / 2), Y = box.Top + (box.Height / 2) };
+        var previous = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(strip));
+        try
+        {
+            PhysicalToLogicalPointForPerMonitorDPI(strip, ref point);
+            ScreenToClient(strip, ref point);
+            return GetClientRect(strip, out var client) && point.X >= 0 && point.Y >= 0 && point.X < client.Right && point.Y < client.Bottom
+                ? point
+                : null;
+        }
+        finally
+        {
+            SetThreadDpiAwarenessContext(previous);
         }
     }
 
@@ -847,6 +916,41 @@ internal sealed class Driver : IDisposable
     }
 
     private const uint ButtonClick = 0x00F5;
+    private const uint MouseMove = 0x0200;
+    private const uint LeftButtonDown = 0x0201;
+    private const uint LeftButtonUp = 0x0202;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct Point
+    {
+        public int X;
+        public int Y;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ScreenToClient(IntPtr window, ref Point point);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetClientRect(IntPtr window, out Rect rect);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool PhysicalToLogicalPointForPerMonitorDPI(IntPtr window, ref Point point);
+
     private const uint NoSize = 0x0001;
     private const uint NoZOrder = 0x0004;
     private const uint NoActivate = 0x0010;

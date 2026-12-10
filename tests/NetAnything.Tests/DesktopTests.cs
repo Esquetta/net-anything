@@ -178,6 +178,66 @@ public class DesktopTests
         Assert.Contains("value=\\\"Mug\\\"", repo.Read(".netanything/recording.json"));
     }
 
+    private static TargetRepo ToolsRepo(string steps)
+    {
+        var repo = new TargetRepo();
+        repo.Write(".netanything/config.json", $$"""
+            {
+              "kind": "desktop",
+              "start": { "command": "{{App("net8.0-windows")}}", "args": ["tools"] },
+              "readyWindow": "^Tools$",
+              "stepTimeoutSeconds": 20
+            }
+            """);
+        repo.Write(".netanything/requests.json", steps);
+        repo.Commit("the tools window of a desktop app");
+        return repo;
+    }
+
+    [WindowsFact]
+    public async Task A_grid_a_tool_bar_dialog_and_a_dialog_of_a_hidden_owner_are_read_the_same_on_every_run()
+    {
+        // Seen on a real WinForms app (LogExpert): the cells of a grid have ids larger than an int that change on
+        // every run; a tool bar button that opens a dialog held the app inside UI Automation until the step timed out;
+        // a dialog owned by a window that is not shown was not seen at all.
+        using var repo = ToolsRepo("""
+            [
+              { "id": "find", "name": "Find", "controlType": "Button" },
+              { "id": "find-text", "type": "FindBox", "text": "Lamp", "window": "^Find$" },
+              { "id": "find-ok", "click": "FindOk", "window": "^Find$" },
+              { "id": "notice", "click": "NoticeButton" },
+              { "id": "notice-ok", "click": "NoticeOk", "window": "^Notice$" }
+            ]
+            """);
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.True(exitCode == 0, output);
+        var recording = repo.Read(".netanything/recording.json");
+        Assert.Contains("value=\\\"Lamp\\\"", recording);
+        Assert.Contains("Found Lamp", recording);
+        Assert.Matches("dataitem [^\\n]*value=\\\\\"Mug\\\\\"", recording);
+        Assert.Contains("window \\\"Notice\\\"", recording);
+        Assert.Contains("Notice read", recording);
+    }
+
+    [WindowsFact]
+    public async Task A_menu_item_that_opens_a_dialog_does_not_hold_up_the_app()
+    {
+        using var repo = ToolsRepo("""
+            [
+              { "id": "find", "menu": "Edit>Find..." },
+              { "id": "find-text", "type": "FindBox", "text": "Cup", "window": "^Find$" },
+              { "id": "find-ok", "click": "FindOk", "window": "^Find$" }
+            ]
+            """);
+
+        var (exitCode, output) = await repo.Run("", "record");
+
+        Assert.True(exitCode == 0, output);
+        Assert.Contains("Found Cup", repo.Read(".netanything/recording.json"));
+    }
+
     [Theory]
     [InlineData("""[ { "id": "a", "click": "A", "key": "Enter" } ]""", "one action")]
     [InlineData("""[ { "id": "a", "type": "NameBox" } ]""", "type needs a text")]

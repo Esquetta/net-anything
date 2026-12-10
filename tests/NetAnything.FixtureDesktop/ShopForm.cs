@@ -83,7 +83,7 @@ internal sealed class ShopForm : Form
     private static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
-        Application.Run(args is ["bystander"] ? new Bystander() : new ShopForm());
+        Application.Run(args switch { ["bystander"] => new Bystander(), ["tools"] => new ToolsForm(), _ => new ShopForm() });
     }
 }
 
@@ -112,5 +112,71 @@ internal sealed class Bystander : Form
         }
 
         base.WndProc(ref message);
+    }
+}
+
+/// <summary>
+/// Controls that WinForms draws without windows of their own: a tool bar and a menu whose items open a modal dialog,
+/// and a grid. Also a dialog whose owner is a hidden window.
+/// </summary>
+internal sealed class ToolsForm : Form
+{
+    private readonly Label _found = new() { Name = "FoundLabel", Text = "Nothing found", Left = 10, Top = 200, Width = 300 };
+
+    public ToolsForm()
+    {
+        Text = "Tools";
+        Width = 360;
+        Height = 300;
+
+        var menu = new MenuStrip { Name = "MainMenu" };
+        var edit = new ToolStripMenuItem("Edit");
+        edit.DropDownItems.Add(new ToolStripMenuItem("Find...", null, (_, _) => Find()));
+        menu.Items.Add(edit);
+        MainMenuStrip = menu;
+
+        var tools = new ToolStrip { Name = "ToolBar", Dock = DockStyle.None, Top = 28, Left = 0 };
+        tools.Items.Add(new ToolStripButton("Find", null, (_, _) => Find()) { DisplayStyle = ToolStripItemDisplayStyle.Text });
+
+        var grid = new DataGridView
+        {
+            Name = "Grid", Left = 10, Top = 60, Width = 320, Height = 100,
+            AllowUserToAddRows = false, RowHeadersVisible = false, ReadOnly = true,
+        };
+        grid.Columns.Add("Item", "Item");
+        grid.Columns.Add("Count", "Count");
+        grid.Rows.Add("Mug", "1");
+        grid.Rows.Add("Lamp", "3");
+        grid.Rows.Add("Cup", "2");
+
+        var notice = new Button { Name = "NoticeButton", Text = "Notice", Left = 10, Top = 170 };
+        notice.Click += (_, _) =>
+        {
+            // WinForms makes the window that is active the owner of a dialog shown without one; with this app behind
+            // another, that can be a window of its own that is not shown.
+            using var hidden = new Form();
+            _ = hidden.Handle;
+            using var dialog = new Form { Text = "Notice", Width = 200, Height = 120, ShowInTaskbar = false };
+            var ok = new Button { Name = "NoticeOk", Text = "OK", DialogResult = DialogResult.OK, Left = 10, Top = 10 };
+            dialog.Controls.Add(ok);
+            dialog.AcceptButton = ok;
+            dialog.ShowDialog(hidden);
+            _found.Text = "Notice read";
+        };
+
+        Controls.AddRange([menu, tools, grid, notice, _found]);
+    }
+
+    private void Find()
+    {
+        using var dialog = new Form { Text = "Find", Width = 260, Height = 140, ShowInTaskbar = false };
+        var text = new TextBox { Name = "FindBox", Left = 10, Top = 10, Width = 200 };
+        var ok = new Button { Name = "FindOk", Text = "OK", DialogResult = DialogResult.OK, Left = 10, Top = 40 };
+        var cancel = new Button { Name = "FindCancel", Text = "Cancel", DialogResult = DialogResult.Cancel, Left = 100, Top = 40 };
+        dialog.Controls.AddRange([text, ok, cancel]);
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+        {
+            _found.Text = $"Found {text.Text}";
+        }
     }
 }
